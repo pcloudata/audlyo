@@ -117,4 +117,6 @@ export interface JoinTokenRequest {
   roomId: string;
   displayName: string;
   role: UserRole;
+  /** Stable LiveKit participant identity when reconnecting / promoting */
+  identity?: string;
 }

@@ -17,7 +17,7 @@ Live, account-light intellectual audio rooms. Listeners join with a display name
 Shared packages:
 
 - `@audlyo/shared` — domain types
-- `@audlyo/livekit` — LiveKit client interface + mock
+- `@audlyo/livekit` — token mint, RoomService publish grants, mock fallback
 - `@audlyo/supabase` — sessions / Remind Me / magic-link stubs + mock
 
 ## Repo layout
@@ -25,7 +25,7 @@ Shared packages:
 ```
 apps/web              Next.js Dark Broadcast Studio UI
 packages/shared       Shared TypeScript types
-packages/livekit      LiveKit adapter (mock | cloud stub)
+packages/livekit      LiveKit adapter (mock | Cloud token + RoomService)
 packages/supabase     Supabase adapter (mock | cloud stub)
 ```
 
@@ -52,19 +52,45 @@ pnpm typecheck   # tsc across workspace
 
 Copy `.env.example` to `apps/web/.env.local`. **Do not invent or commit secrets.**
 
+### LiveKit Cloud (required for real audio)
+
+| Variable | Where | Purpose |
+|---|---|---|
+| `LIVEKIT_URL` | Server | Project URL from LiveKit Cloud (e.g. `wss://your-project.livekit.cloud`) |
+| `LIVEKIT_API_KEY` | Server only | API key for token mint + RoomService |
+| `LIVEKIT_API_SECRET` | Server only | API secret (never expose to the browser) |
+| `NEXT_PUBLIC_LIVEKIT_URL` | Browser | Same project WebSocket URL the client connects to |
+
+Create a project at [cloud.livekit.io](https://cloud.livekit.io), copy **URL / API Key / API Secret** into `apps/web/.env.local`, restart `pnpm dev`.
+
+When these are **unset**, the app stays in **mock** mode (UI works; no WebRTC).
+
+### Supabase (later)
+
 | Variable | Purpose |
 |---|---|
-| `LIVEKIT_URL` | LiveKit Cloud WebSocket / server URL |
-| `LIVEKIT_API_KEY` | LiveKit API key (server) |
-| `LIVEKIT_API_SECRET` | LiveKit API secret (server) |
-| `NEXT_PUBLIC_LIVEKIT_URL` | Public LiveKit URL for the browser client |
 | `NEXT_PUBLIC_SUPABASE_URL` | Supabase project URL |
 | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Supabase anon key |
-| `SUPABASE_SERVICE_ROLE_KEY` | Server-only Supabase key (token minting / mail later) |
+| `SUPABASE_SERVICE_ROLE_KEY` | Server-only (mail / admin later) |
 
-When LiveKit or Supabase keys are unset, the app uses **mock clients** so discovery, join gate, live room, ephemeral captions, propose session (`pending_review`), host approve, and Remind Me all work locally.
+Header pills show `LK:mock|livekit` and `SB:mock|supabase`. Live room stage chrome shows connection state.
 
-Header pills show `LK:mock|livekit` and `SB:mock|supabase` so you can see which mode is active.
+## LiveKit smoke test
+
+With keys set in `apps/web/.env.local`:
+
+1. `pnpm dev` → open the app
+2. Join any Live Now room as a listener (display name + consent)
+3. Confirm stage badge flips to **LiveKit • Connected** (and toast “Connected to LiveKit room”)
+4. Optional: open the same room in a second browser/profile — remote audio attaches when someone publishes
+5. Raise hand → **Demo: Host Controls** → Approve Mic → RoomService grants `canPublish`; enable mic
+6. Captions remain **client-side ephemeral mock** (no recording / no archive)
+
+API surface:
+
+- `POST /api/livekit/token` — mint join JWT (listeners subscribe-only; speakers can publish)
+- `POST /api/livekit/grant-publish` — host grants/revokes publish via RoomService
+- `GET /api/livekit/status` — `{ mode, configured }` (no secrets)
 
 ## Product flows (Studio)
 
@@ -72,7 +98,7 @@ Header pills show `LK:mock|livekit` and `SB:mock|supabase` so you can see which 
 2. **Join gate** — display name + regional/community consent
 3. **Live room** — stage, audience, ephemeral STT commentary (no permanent archive)
 4. **Request to speak** — step-up email/pitch → host queue
-5. **Host approve** — Demo: Host Controls pill (approve / decline / force mute)
+5. **Host approve** — Demo: Host Controls pill (approve / decline / force mute) + LiveKit publish grant
 6. **Propose session** — community proposals enter as `pending_review`
 7. **Remind Me** — toggle reminder (mock email via Supabase interface)
 

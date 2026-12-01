@@ -13,6 +13,8 @@
     "@audlyo/livekit": "workspace:*",
     "@audlyo/shared": "workspace:*",
     "@audlyo/supabase": "workspace:*",
+    "livekit-client": "^2.26.0",
+    "livekit-server-sdk": "^2.20.1",
     "next": "15.5.29",
     "react": "19.1.0",
     "react-dom": "19.1.0"

@@ -1,12 +1,22 @@
 import type { JoinTokenRequest } from "@audlyo/shared";
+import {
+  isLiveKitServerConfigured,
+  type LiveKitEnv,
+} from "./env";
+import { mintJoinToken } from "./tokens";
+import { muteParticipantTrack, setParticipantPublish } from "./room-service";
 
 export interface RoomConnection {
   roomId: string;
   displayName: string;
   role: JoinTokenRequest["role"];
+  identity: string;
   connected: boolean;
   /** True when running against the mock (no LiveKit keys). */
   mock: boolean;
+  token?: string;
+  url?: string;
+  canPublish: boolean;
 }
 
 export interface LiveKitClient {
@@ -16,24 +26,13 @@ export interface LiveKitClient {
   disconnect(roomId: string): Promise<void>;
   setMicEnabled(enabled: boolean): Promise<void>;
   setSpeakerMuted(speakerId: string, muted: boolean): Promise<void>;
-}
-
-export interface LiveKitEnv {
-  url?: string;
-  apiKey?: string;
-  apiSecret?: string;
-  publicUrl?: string;
-}
-
-function hasKeys(env: LiveKitEnv): boolean {
-  return Boolean(
-    (env.url || env.publicUrl) && env.apiKey && env.apiSecret,
-  );
+  /** Host grants publish rights to an approved speaker identity. */
+  grantPublish(roomId: string, identity: string): Promise<void>;
+  revokePublish(roomId: string, identity: string): Promise<void>;
 }
 
 /**
  * Mock LiveKit client used when LIVEKIT_* env vars are unset.
- * Structure mirrors a real integration so swapping in livekit-server-sdk later is local.
  */
 export class MockLiveKitClient implements LiveKitClient {
   readonly mode = "mock" as const;
@@ -45,12 +44,15 @@ export class MockLiveKitClient implements LiveKitClient {
   }
 
   async connect(request: JoinTokenRequest): Promise<RoomConnection> {
+    const minted = await mintJoinToken({}, request);
     const connection: RoomConnection = {
       roomId: request.roomId,
       displayName: request.displayName,
       role: request.role,
+      identity: minted.identity,
       connected: true,
       mock: true,
+      canPublish: minted.canPublish,
     };
     this.connections.set(request.roomId, connection);
     return connection;
@@ -65,7 +67,15 @@ export class MockLiveKitClient implements LiveKitClient {
   }
 
   async setSpeakerMuted(_speakerId: string, _muted: boolean): Promise<void> {
-    // No-op in mock; UI owns mute state until LiveKit is wired.
+    // UI owns mute state in mock mode.
+  }
+
+  async grantPublish(_roomId: string, _identity: string): Promise<void> {
+    // No-op mock.
+  }
+
+  async revokePublish(_roomId: string, _identity: string): Promise<void> {
+    // No-op mock.
   }
 
   getMicEnabled(): boolean {
@@ -74,39 +84,77 @@ export class MockLiveKitClient implements LiveKitClient {
 }
 
 /**
- * Placeholder for a real LiveKit Cloud client.
- * Throws until keys are provided and a concrete SDK adapter is implemented.
+ * Server-side LiveKit Cloud helper (token mint + RoomService).
+ * Browser media attach happens in apps/web via livekit-client + /api/livekit/*.
  */
 export class LiveKitCloudClient implements LiveKitClient {
   readonly mode = "livekit" as const;
+  private connections = new Map<string, RoomConnection>();
 
   constructor(private readonly env: LiveKitEnv) {}
 
   isConfigured(): boolean {
-    return hasKeys(this.env);
+    return isLiveKitServerConfigured(this.env);
   }
 
-  async connect(_request: JoinTokenRequest): Promise<RoomConnection> {
-    throw new Error(
-      "LiveKit Cloud client is configured but the SDK adapter is not implemented yet. Use MockLiveKitClient until token minting + room join land.",
-    );
+  async connect(request: JoinTokenRequest): Promise<RoomConnection> {
+    const minted = await mintJoinToken(this.env, request);
+    if (minted.mock || !minted.token || !minted.url) {
+      throw new Error("LiveKit Cloud client configured but token mint failed.");
+    }
+    const connection: RoomConnection = {
+      roomId: request.roomId,
+      displayName: request.displayName,
+      role: request.role,
+      identity: minted.identity,
+      connected: true,
+      mock: false,
+      token: minted.token,
+      url: minted.url,
+      canPublish: minted.canPublish,
+    };
+    this.connections.set(request.roomId, connection);
+    return connection;
   }
 
-  async disconnect(_roomId: string): Promise<void> {
-    throw new Error("LiveKit Cloud disconnect not implemented yet.");
+  async disconnect(roomId: string): Promise<void> {
+    this.connections.delete(roomId);
   }
 
   async setMicEnabled(_enabled: boolean): Promise<void> {
-    throw new Error("LiveKit Cloud mic control not implemented yet.");
+    // Browser LocalParticipant.setMicrophoneEnabled handles this client-side.
   }
 
-  async setSpeakerMuted(_speakerId: string, _muted: boolean): Promise<void> {
-    throw new Error("LiveKit Cloud mute not implemented yet.");
+  async setSpeakerMuted(speakerId: string, muted: boolean): Promise<void> {
+    // Prefer an active room connection; speakerId may be LiveKit identity.
+    const roomId = [...this.connections.keys()][0];
+    if (!roomId) return;
+    await muteParticipantTrack(this.env, roomId, speakerId, muted);
+  }
+
+  async grantPublish(roomId: string, identity: string): Promise<void> {
+    const result = await setParticipantPublish(
+      this.env,
+      roomId,
+      identity,
+      true,
+    );
+    if (!result.ok) throw new Error(result.message || "grantPublish failed");
+  }
+
+  async revokePublish(roomId: string, identity: string): Promise<void> {
+    const result = await setParticipantPublish(
+      this.env,
+      roomId,
+      identity,
+      false,
+    );
+    if (!result.ok) throw new Error(result.message || "revokePublish failed");
   }
 }
 
 export function createLiveKitClient(env: LiveKitEnv = {}): LiveKitClient {
-  if (hasKeys(env)) {
+  if (isLiveKitServerConfigured(env)) {
     return new LiveKitCloudClient(env);
   }
   return new MockLiveKitClient();
