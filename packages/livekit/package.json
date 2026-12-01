@@ -13,9 +13,11 @@
     "build": "tsc --noEmit"
   },
   "dependencies": {
-    "@audlyo/shared": "workspace:*"
+    "@audlyo/shared": "workspace:*",
+    "livekit-server-sdk": "^2.20.1"
   },
   "devDependencies": {
+    "@types/node": "^20",
     "typescript": "^5.9.3"
   }
 }

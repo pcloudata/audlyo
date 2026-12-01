@@ -18,9 +18,13 @@ import type {
   UpcomingSession,
   UserRole,
 } from "@audlyo/shared";
-import { createLiveKitClient } from "@audlyo/livekit";
 import { createSupabaseClient } from "@audlyo/supabase";
 import { INITIAL_LIVE_ROOMS, INITIAL_UPCOMING } from "./data";
+import {
+  connectLiveKitRoom,
+  grantPublishViaApi,
+  type LiveKitConnectionState,
+} from "./livekit-room";
 import { cloneRooms, getInitials } from "./utils";
 
 type SubView = "discovery" | "room";
@@ -49,6 +53,9 @@ interface StudioState {
   showProposeModal: boolean;
   toastMessage: string | null;
   livekitMode: "mock" | "livekit";
+  livekitState: LiveKitConnectionState;
+  livekitIdentity: string | null;
+  livekitCanPublish: boolean;
   supabaseMode: "mock" | "supabase";
 }
 
@@ -126,16 +133,6 @@ function startNextStreamingUtterance(
 }
 
 export function StudioProvider({ children }: { children: ReactNode }) {
-  const livekit = useMemo(
-    () =>
-      createLiveKitClient({
-        url: process.env.NEXT_PUBLIC_LIVEKIT_URL,
-        publicUrl: process.env.NEXT_PUBLIC_LIVEKIT_URL,
-        apiKey: process.env.LIVEKIT_API_KEY,
-        apiSecret: process.env.LIVEKIT_API_SECRET,
-      }),
-    [],
-  );
   const supabase = useMemo(
     () =>
       createSupabaseClient(
@@ -181,11 +178,33 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   const [speakTargetTitle, setSpeakTargetTitle] = useState("");
   const [showProposeModal, setShowProposeModal] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [livekitMode, setLivekitMode] = useState<"mock" | "livekit">("mock");
+  const [livekitState, setLivekitState] =
+    useState<LiveKitConnectionState>("idle");
+  const [livekitIdentity, setLivekitIdentity] = useState<string | null>(null);
+  const [livekitCanPublish, setLivekitCanPublish] = useState(false);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const roomsRef = useRef(rooms);
   const captionsRef = useRef(liveCaptionByRoom);
+  const livekitDisconnectRef = useRef<(() => Promise<void>) | null>(null);
+  const livekitSetMicRef = useRef<
+    ((enabled: boolean) => Promise<void>) | null
+  >(null);
+  const livekitIdentityByRoom = useRef<Record<string, string>>({});
   roomsRef.current = rooms;
   captionsRef.current = liveCaptionByRoom;
+
+  // Probe LiveKit mode once (never exposes secrets)
+  useEffect(() => {
+    void fetch("/api/livekit/status")
+      .then((r) => r.json())
+      .then((data: { mode?: "mock" | "livekit" }) => {
+        if (data.mode === "livekit" || data.mode === "mock") {
+          setLivekitMode(data.mode);
+        }
+      })
+      .catch(() => setLivekitMode("mock"));
+  }, []);
 
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
@@ -278,20 +297,57 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const enterRoomDirectly = useCallback(
-    async (roomId: string) => {
+    async (roomId: string, displayNameOverride?: string) => {
       setActiveRoomId(roomId);
       setSubView("room");
-      try {
-        await livekit.connect({
-          roomId,
-          displayName: userName || "Listener",
-          role: userRoleByRoom[roomId] || "listener",
-        });
-      } catch {
-        // Mock never throws; live adapter may until SDK lands.
+      setLivekitState("connecting");
+
+      if (livekitDisconnectRef.current) {
+        await livekitDisconnectRef.current();
+        livekitDisconnectRef.current = null;
+        livekitSetMicRef.current = null;
+      }
+
+      const name = displayNameOverride || userName || "Listener";
+      const role = userRoleByRoom[roomId] || "listener";
+      const existingIdentity = livekitIdentityByRoom.current[roomId];
+
+      const handle = await connectLiveKitRoom({
+        roomId,
+        displayName: name,
+        role: role === "pending" ? "listener" : role,
+        identity: existingIdentity,
+        onState: (session) => {
+          setLivekitState(session.state);
+          setLivekitIdentity(session.identity);
+          setLivekitCanPublish(session.canPublish);
+          if (session.identity) {
+            livekitIdentityByRoom.current[roomId] = session.identity;
+          }
+          if (session.mock) setLivekitMode("mock");
+          else if (session.state === "connected") setLivekitMode("livekit");
+        },
+      });
+
+      livekitDisconnectRef.current = handle.disconnect;
+      livekitSetMicRef.current = handle.setMicEnabled;
+      setLivekitState(handle.session.state);
+      setLivekitIdentity(handle.session.identity);
+      setLivekitCanPublish(handle.session.canPublish);
+      if (handle.session.identity) {
+        livekitIdentityByRoom.current[roomId] = handle.session.identity;
+      }
+
+      if (handle.session.state === "error" && handle.session.error) {
+        showToast(`LiveKit: ${handle.session.error}`);
+      } else if (
+        handle.session.state === "connected" &&
+        !handle.session.mock
+      ) {
+        showToast("Connected to LiveKit room (audio SFU)");
       }
     },
-    [livekit, userName, userRoleByRoom],
+    [userName, userRoleByRoom, showToast],
   );
 
   const initiateJoinRoom = useCallback(
@@ -327,8 +383,8 @@ export function StudioProvider({ children }: { children: ReactNode }) {
             : r,
         ),
       );
-      void enterRoomDirectly(targetRoom);
       showToast(`Joined as ${trimmed} (Account-light session active)`);
+      void enterRoomDirectly(targetRoom, trimmed);
     },
     [pendingJoinRoomId, activeRoomId, enterRoomDirectly, showToast],
   );
@@ -356,7 +412,10 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     speakTargetTitle,
     showProposeModal,
     toastMessage,
-    livekitMode: livekit.mode,
+    livekitMode,
+    livekitState,
+    livekitIdentity,
+    livekitCanPublish,
     supabaseMode: supabase.mode,
     toggleTimezone: () =>
       setTimezoneMode((m) => (m === "LOCAL" ? "UTC" : "LOCAL")),
@@ -366,11 +425,20 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     submitListenerJoin,
     closeJoinModal: () => setPendingJoinRoomId(null),
     backToSchedule: () => setSubView("discovery"),
-    toggleAudioMute: () => setAudioMuted((m) => !m),
+    toggleAudioMute: () => {
+      setAudioMuted((m) => {
+        const next = !m;
+        const root = document.getElementById("audlyo-livekit-audio");
+        root?.querySelectorAll("audio").forEach((el) => {
+          (el as HTMLAudioElement).muted = next;
+        });
+        return next;
+      });
+    },
     toggleUserMic: () => {
       setUserMicMuted((m) => {
         const next = !m;
-        void livekit.setMicEnabled(!next);
+        void livekitSetMicRef.current?.(!next);
         return next;
       });
     },
@@ -436,10 +504,23 @@ export function StudioProvider({ children }: { children: ReactNode }) {
           if (req.isCurrentUser) {
             setUserRoleByRoom((roles) => ({ ...roles, [roomId]: "speaker" }));
             setUserMicMuted(false);
-            void livekit.setMicEnabled(true);
-            showToast(
-              "Promoted to Stage! Your microphone permission is now active.",
-            );
+            const identity =
+              livekitIdentityByRoom.current[roomId] || livekitIdentity;
+            if (identity) {
+              void grantPublishViaApi(roomId, identity, true).then((result) => {
+                setLivekitCanPublish(true);
+                void livekitSetMicRef.current?.(true);
+                showToast(
+                  result.mock
+                    ? "Promoted to Stage (mock publish grant)."
+                    : "Promoted to Stage — LiveKit publish granted.",
+                );
+              });
+            } else {
+              showToast(
+                "Promoted to Stage! Your microphone permission is now active.",
+              );
+            }
             return { ...room, pendingRequests };
           }
           showToast(`${req.name} promoted to Stage.`);
@@ -486,7 +567,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
           if (room.id !== roomId) return room;
           if (room.host.id === speakerId) {
             const isMuted = !room.host.isMuted;
-            void livekit.setSpeakerMuted(speakerId, isMuted);
+            // Host self-mute is local UI; RoomService targets participant identities.
             return {
               ...room,
               host: {
@@ -501,7 +582,12 @@ export function StudioProvider({ children }: { children: ReactNode }) {
             speakers: room.speakers.map((sp) => {
               if (sp.id !== speakerId) return sp;
               const isMuted = !sp.isMuted;
-              void livekit.setSpeakerMuted(speakerId, isMuted);
+              // If this is the current user on stage, revoke/grant publish.
+              const identity = livekitIdentityByRoom.current[roomId];
+              if (identity && getUserRole(roomId) === "speaker") {
+                void grantPublishViaApi(roomId, identity, !isMuted);
+                if (isMuted) void livekitSetMicRef.current?.(false);
+              }
               return {
                 ...sp,
                 isMuted,
@@ -514,7 +600,12 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     },
     demoteSelfToListener: (roomId) => {
       setUserRoleByRoom((prev) => ({ ...prev, [roomId]: "listener" }));
-      void livekit.setMicEnabled(false);
+      setLivekitCanPublish(false);
+      void livekitSetMicRef.current?.(false);
+      const identity = livekitIdentityByRoom.current[roomId];
+      if (identity) {
+        void grantPublishViaApi(roomId, identity, false);
+      }
       showToast("Returned to Audience as Listener.");
     },
     toggleTranscriptAutoScroll: () =>

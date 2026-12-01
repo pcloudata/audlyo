@@ -31,12 +31,27 @@ export function LiveRoom() {
     toggleUserMic,
     openSpeakDrawer,
     demoteSelfToListener,
+    livekitMode,
+    livekitState,
+    livekitIdentity,
+    livekitCanPublish,
   } = useStudio();
 
   const room = getActiveRoom();
   const role = getUserRole(room.id);
   const stageCount =
     1 + room.speakers.length + (role === "speaker" ? 1 : 0);
+
+  const livekitBadge =
+    livekitMode === "livekit"
+      ? livekitState === "connected"
+        ? "LiveKit • Connected"
+        : livekitState === "connecting"
+          ? "LiveKit • Connecting…"
+          : livekitState === "error"
+            ? "LiveKit • Error"
+            : `LiveKit • ${livekitState}`
+      : "Mock SFU • set LIVEKIT_* for real audio";
 
   return (
     <div>
@@ -92,9 +107,20 @@ export function LiveRoom() {
             <span className="font-mono text-xs uppercase tracking-wider text-slate-400">
               Live Stage ({stageCount} Speakers)
             </span>
-            <span className="flex items-center gap-1.5 font-mono text-xs text-orange-400">
+            <span
+              className={`flex items-center gap-1.5 font-mono text-xs ${
+                livekitMode === "livekit" && livekitState === "connected"
+                  ? "text-emerald-400"
+                  : "text-orange-400"
+              }`}
+              title={
+                livekitIdentity
+                  ? `identity=${livekitIdentity}; canPublish=${livekitCanPublish}`
+                  : undefined
+              }
+            >
               <Equalizer colorClass="bg-orange-400" active={!audioMuted} />
-              <span>WebRTC SFU • 48kHz Opus</span>
+              <span>{livekitBadge}</span>
             </span>
           </div>
 

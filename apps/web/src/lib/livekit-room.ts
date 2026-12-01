@@ -1,0 +1,231 @@
+"use client";
+
+import {
+  Room,
+  RoomEvent,
+  Track,
+  type RemoteTrack,
+  type RemoteTrackPublication,
+  type RemoteParticipant,
+} from "livekit-client";
+import type { UserRole } from "@audlyo/shared";
+
+export type LiveKitConnectionState =
+  | "idle"
+  | "connecting"
+  | "connected"
+  | "disconnected"
+  | "error"
+  | "mock";
+
+export interface LiveKitSession {
+  room: Room | null;
+  state: LiveKitConnectionState;
+  identity: string | null;
+  mock: boolean;
+  canPublish: boolean;
+  error: string | null;
+  remoteAudioCount: number;
+}
+
+export interface TokenApiResponse {
+  token: string | null;
+  url: string | null;
+  roomName: string;
+  identity: string;
+  canPublish: boolean;
+  mock: boolean;
+}
+
+function attachRemoteAudio(
+  track: RemoteTrack,
+  participant: RemoteParticipant,
+  container: HTMLElement,
+) {
+  if (track.kind !== Track.Kind.Audio) return;
+  const el = track.attach();
+  el.dataset.participant = participant.identity;
+  el.autoplay = true;
+  container.appendChild(el);
+}
+
+/**
+ * Connect to a LiveKit room via /api/livekit/token.
+ * Falls back to mock session when server reports mock / keys unset.
+ */
+function ensureAudioContainer(existing?: HTMLElement | null): HTMLElement {
+  if (existing) return existing;
+  const id = "audlyo-livekit-audio";
+  let el = document.getElementById(id);
+  if (!el) {
+    el = document.createElement("div");
+    el.id = id;
+    el.setAttribute("aria-hidden", "true");
+    el.style.cssText =
+      "position:absolute;width:0;height:0;overflow:hidden;pointer-events:none;";
+    document.body.appendChild(el);
+  }
+  return el;
+}
+
+export async function connectLiveKitRoom(options: {
+  roomId: string;
+  displayName: string;
+  role: UserRole;
+  identity?: string;
+  audioContainer?: HTMLElement | null;
+  onState?: (session: LiveKitSession) => void;
+}): Promise<{
+  session: LiveKitSession;
+  room: Room | null;
+  disconnect: () => Promise<void>;
+  setMicEnabled: (enabled: boolean) => Promise<void>;
+}> {
+  const emit = (session: LiveKitSession) => options.onState?.(session);
+  const audioContainer = ensureAudioContainer(options.audioContainer);
+
+  const res = await fetch("/api/livekit/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      roomId: options.roomId,
+      displayName: options.displayName,
+      role: options.role,
+      identity: options.identity,
+    }),
+  });
+
+  if (!res.ok) {
+    const text = await res.text();
+    const session: LiveKitSession = {
+      room: null,
+      state: "error",
+      identity: null,
+      mock: false,
+      canPublish: false,
+      error: text || `Token API ${res.status}`,
+      remoteAudioCount: 0,
+    };
+    emit(session);
+    return {
+      session,
+      room: null,
+      disconnect: async () => undefined,
+      setMicEnabled: async () => undefined,
+    };
+  }
+
+  const payload = (await res.json()) as TokenApiResponse;
+
+  if (payload.mock || !payload.token || !payload.url) {
+    const session: LiveKitSession = {
+      room: null,
+      state: "mock",
+      identity: payload.identity,
+      mock: true,
+      canPublish: payload.canPublish,
+      error: null,
+      remoteAudioCount: 0,
+    };
+    emit(session);
+    return {
+      session,
+      room: null,
+      disconnect: async () => undefined,
+      setMicEnabled: async () => undefined,
+    };
+  }
+
+  const room = new Room({
+    adaptiveStream: true,
+    dynacast: true,
+    // Audio-only smoke — no video/recording
+    videoCaptureDefaults: undefined,
+  });
+
+  let remoteAudioCount = 0;
+
+  const buildSession = (
+    state: LiveKitConnectionState,
+    error: string | null = null,
+  ): LiveKitSession => ({
+    room,
+    state,
+    identity: payload.identity,
+    mock: false,
+    canPublish: payload.canPublish,
+    error,
+    remoteAudioCount,
+  });
+
+  emit(buildSession("connecting"));
+
+  room.on(
+    RoomEvent.TrackSubscribed,
+    (
+      track: RemoteTrack,
+      _publication: RemoteTrackPublication,
+      participant: RemoteParticipant,
+    ) => {
+      if (track.kind === Track.Kind.Audio) {
+        attachRemoteAudio(track, participant, audioContainer);
+        remoteAudioCount += 1;
+        emit(buildSession("connected"));
+      }
+    },
+  );
+
+  room.on(RoomEvent.TrackUnsubscribed, (track) => {
+    track.detach().forEach((el) => el.remove());
+    if (track.kind === Track.Kind.Audio) {
+      remoteAudioCount = Math.max(0, remoteAudioCount - 1);
+      emit(buildSession("connected"));
+    }
+  });
+
+  room.on(RoomEvent.Disconnected, () => {
+    emit(buildSession("disconnected"));
+  });
+
+  try {
+    await room.connect(payload.url, payload.token);
+    // Listeners start muted; speakers may enable mic after host grant.
+    await room.localParticipant.setMicrophoneEnabled(false);
+    emit(buildSession("connected"));
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    emit(buildSession("error", message));
+    await room.disconnect();
+    return {
+      session: buildSession("error", message),
+      room: null,
+      disconnect: async () => undefined,
+      setMicEnabled: async () => undefined,
+    };
+  }
+
+  return {
+    session: buildSession("connected"),
+    room,
+    disconnect: async () => {
+      audioContainer.querySelectorAll("audio").forEach((el) => el.remove());
+      await room.disconnect();
+    },
+    setMicEnabled: async (enabled: boolean) => {
+      await room.localParticipant.setMicrophoneEnabled(enabled);
+    },
+  };
+}
+
+export async function grantPublishViaApi(
+  roomId: string,
+  identity: string,
+  canPublish = true,
+): Promise<{ ok: boolean; mock: boolean; message?: string }> {
+  const res = await fetch("/api/livekit/grant-publish", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ roomId, identity, canPublish }),
+  });
+  return res.json();
+}
