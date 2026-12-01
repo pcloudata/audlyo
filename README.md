@@ -48,6 +48,55 @@ pnpm lint        # lint web
 pnpm typecheck   # tsc across workspace
 ```
 
+## Deploy on Vercel (soft launch)
+
+Public repo: [pcloudata/audlyo](https://github.com/pcloudata/audlyo). Soft launch from **`main`**.
+
+### Project settings (GitHub import)
+
+In [Vercel](https://vercel.com/new) → Import `pcloudata/audlyo`:
+
+| Setting | Value |
+|---|---|
+| Framework Preset | Next.js |
+| Root Directory | `apps/web` |
+| Install Command | leave default (Vercel detects `packageManager: pnpm@10.33.4` and installs from the monorepo root) |
+| Build Command | leave default (`next build` from `apps/web`) |
+| Output Directory | leave default (Next.js) |
+| Node.js Version | **20.x** (Project Settings → General) |
+
+Keep **Include source files outside of the Root Directory in the Build Step** enabled so `@audlyo/*` workspace packages resolve.
+
+No `vercel.json` is required for this layout. Override install/build only if the dashboard mis-detects pnpm.
+
+### Environment variables
+
+Set these under **Project Settings → Environment Variables** for **Production** and **Preview** (values from LiveKit / Supabase dashboards — never commit `.env*`).
+
+| Name | Required for soft launch? | Notes |
+|---|---|---|
+| `LIVEKIT_URL` | For real audio | Server LiveKit project URL (`wss://…`) |
+| `LIVEKIT_API_KEY` | For real audio | Server only |
+| `LIVEKIT_API_SECRET` | For real audio | Server only |
+| `NEXT_PUBLIC_LIVEKIT_URL` | For real audio | Same WebSocket URL for the browser |
+| `SUPABASE_URL` | For real calendar | Supabase project URL |
+| `SUPABASE_ANON_KEY` | For real calendar | Anon / publishable key |
+| `SUPABASE_SERVICE_ROLE_KEY` | For core-host create/approve | Server only |
+| `NEXT_PUBLIC_SUPABASE_URL` | Optional | Browser mirror of `SUPABASE_URL` |
+| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Optional | Browser mirror of `SUPABASE_ANON_KEY` |
+
+There is no app-owned public base URL env today (no `NEXT_PUBLIC_APP_URL` / `SITE_URL`). After first deploy, add the Vercel URL to Supabase Auth redirect allow-list if you use magic-link.
+
+Unset LiveKit / Supabase keys → app still builds and serves in **mock** mode (UI soft launch without secrets).
+
+### Trigger deploy
+
+1. Link the GitHub repo and confirm Root Directory `apps/web`.
+2. (Optional) paste env vars in the dashboard, then **Deploy**.
+3. Or deploy first with no secrets (mock), then add vars → **Redeploy** the latest Production deployment.
+
+Production URL will be `https://<project>.vercel.app` (or your custom domain later).
+
 ## Environment variables
 
 Copy `.env.example` to `apps/web/.env.local`. **Do not invent or commit secrets.**
