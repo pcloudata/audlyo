@@ -30,9 +30,11 @@ export async function fetchSupabaseStatus(): Promise<{
 export async function fetchDiscoverySessions(email?: string): Promise<{
   mode: SessionsMode;
   upcoming: UpcomingSession[];
+  live: UpcomingSession[];
 }> {
-  const qs = email ? `?email=${encodeURIComponent(email)}` : "";
-  const res = await fetch(`/api/sessions${qs}`);
+  const params = new URLSearchParams({ live: "1" });
+  if (email) params.set("email", email);
+  const res = await fetch(`/api/sessions?${params}`);
   if (!res.ok) {
     const err = (await res.json().catch(() => ({}))) as { error?: string };
     throw new Error(err.error || "Failed to load sessions");
@@ -40,8 +42,13 @@ export async function fetchDiscoverySessions(email?: string): Promise<{
   const data = (await res.json()) as {
     mode: SessionsMode;
     upcoming: UpcomingSession[];
+    live?: UpcomingSession[];
   };
-  return { mode: data.mode, upcoming: data.upcoming ?? [] };
+  return {
+    mode: data.mode,
+    upcoming: data.upcoming ?? [],
+    live: data.live ?? [],
+  };
 }
 
 export async function proposeSessionApi(

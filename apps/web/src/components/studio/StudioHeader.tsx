@@ -84,7 +84,7 @@ export function StudioHeader() {
             className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-orange-500 px-4 py-2 text-xs font-semibold text-white shadow-lg shadow-orange-500/20 transition hover:bg-orange-600"
           >
             <PlusIcon className="h-4 w-4" />
-            <span>Propose Session / Speak</span>
+            <span>Propose / Create Session</span>
           </button>
         </div>
       </div>

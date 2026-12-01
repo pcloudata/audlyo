@@ -10,6 +10,7 @@ import {
   type ReactNode,
 } from "react";
 import type {
+  CoreHostCreateSessionInput,
   LiveCaption,
   LiveRoom,
   ProposeSessionInput,
@@ -23,8 +24,10 @@ import {
   grantPublishViaApi,
   type LiveKitConnectionState,
 } from "./livekit-room";
+import { upcomingSessionToLiveRoom } from "./session-map";
 import {
   clearReminderApi,
+  createCoreHostSessionApi,
   fetchDiscoverySessions,
   fetchSupabaseStatus,
   proposeSessionApi,
@@ -62,6 +65,8 @@ interface StudioState {
   livekitIdentity: string | null;
   livekitCanPublish: boolean;
   supabaseMode: "mock" | "supabase";
+  /** True after a successful Supabase discovery read (incl. 0 rows). */
+  discoveryFromSupabase: boolean;
 }
 
 interface StudioActions {
@@ -96,8 +101,12 @@ interface StudioActions {
   openProposeModal: () => void;
   closeProposeModal: () => void;
   submitProposeSession: (input: ProposeSessionInput) => Promise<void>;
+  submitCoreHostSession: (
+    input: CoreHostCreateSessionInput,
+  ) => Promise<void>;
+  refreshDiscovery: () => Promise<void>;
   showToast: (msg: string) => void;
-  getActiveRoom: () => LiveRoom;
+  getActiveRoom: () => LiveRoom | null;
   getUserRole: (roomId: string) => UserRole;
   getTotalListeners: () => number;
 }
@@ -139,15 +148,13 @@ function startNextStreamingUtterance(
 
 export function StudioProvider({ children }: { children: ReactNode }) {
   const [timezoneMode, setTimezoneMode] = useState<TimezoneMode>("LOCAL");
-  const [rooms, setRooms] = useState<LiveRoom[]>(() =>
-    cloneRooms(INITIAL_LIVE_ROOMS),
-  );
-  const [upcoming, setUpcoming] = useState<UpcomingSession[]>(() =>
-    cloneRooms(INITIAL_UPCOMING),
-  );
+  // Start empty; seed fillers only when Supabase is unset/unreachable or discovery fails.
+  const [rooms, setRooms] = useState<LiveRoom[]>([]);
+  const [upcoming, setUpcoming] = useState<UpcomingSession[]>([]);
   const [supabaseMode, setSupabaseMode] = useState<"mock" | "supabase">(
     "mock",
   );
+  const [discoveryFromSupabase, setDiscoveryFromSupabase] = useState(false);
   const [subView, setSubView] = useState<SubView>("discovery");
   const [activeRoomId, setActiveRoomId] = useState("room-scaling-2026");
   const [categoryFilter, setCategoryFilter] = useState("All");
@@ -190,6 +197,67 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   roomsRef.current = rooms;
   captionsRef.current = liveCaptionByRoom;
 
+  const applyDiscovery = useCallback(
+    (mode: "mock" | "supabase", upcomingRows: UpcomingSession[], liveRows: UpcomingSession[]) => {
+      setSupabaseMode(mode);
+      /**
+       * Empty-vs-mock condition:
+       * - Supabase client live AND discovery GET succeeds (incl. 0 rows) → no fillers;
+       *   use API live/upcoming arrays as-is (empty → empty UI).
+       * - Supabase unset/unreachable OR discovery GET fails → keep INITIAL_* seeds.
+       */
+      if (mode === "supabase") {
+        setDiscoveryFromSupabase(true);
+        setUpcoming(upcomingRows);
+        const nextRooms = liveRows.map((row, i) =>
+          upcomingSessionToLiveRoom(row, i),
+        );
+        setRooms(nextRooms);
+        roomsRef.current = nextRooms;
+        setLiveCaptionByRoom({});
+        captionsRef.current = {};
+        if (nextRooms.length === 0) {
+          setSubView("discovery");
+          setActiveRoomId("");
+        } else {
+          setActiveRoomId((prev) =>
+            nextRooms.some((r) => r.id === prev) ? prev : nextRooms[0].id,
+          );
+        }
+        return;
+      }
+      setDiscoveryFromSupabase(false);
+      const seedRooms = cloneRooms(INITIAL_LIVE_ROOMS);
+      setRooms(seedRooms);
+      roomsRef.current = seedRooms;
+      setUpcoming(
+        upcomingRows.length ? upcomingRows : cloneRooms(INITIAL_UPCOMING),
+      );
+      setActiveRoomId((prev) =>
+        seedRooms.some((r) => r.id === prev) ? prev : seedRooms[0]?.id || "",
+      );
+    },
+    [],
+  );
+
+  const seedMockFillers = useCallback(() => {
+    setDiscoveryFromSupabase(false);
+    const seedRooms = cloneRooms(INITIAL_LIVE_ROOMS);
+    setRooms(seedRooms);
+    roomsRef.current = seedRooms;
+    setUpcoming(cloneRooms(INITIAL_UPCOMING));
+    setActiveRoomId(seedRooms[0]?.id || "");
+  }, []);
+
+  const refreshDiscovery = useCallback(async () => {
+    try {
+      const { mode, upcoming: rows, live } = await fetchDiscoverySessions();
+      applyDiscovery(mode, rows, live);
+    } catch {
+      seedMockFillers();
+    }
+  }, [applyDiscovery, seedMockFillers]);
+
   // Probe LiveKit + Supabase modes (never exposes secrets)
   useEffect(() => {
     void fetch("/api/livekit/status")
@@ -205,16 +273,8 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       .then((s) => setSupabaseMode(s.mode))
       .catch(() => setSupabaseMode("mock"));
 
-    // Discovery reads from Supabase when configured; mock seed otherwise
-    void fetchDiscoverySessions()
-      .then(({ mode, upcoming: rows }) => {
-        setSupabaseMode(mode);
-        if (rows.length) setUpcoming(rows);
-      })
-      .catch(() => {
-        /* keep INITIAL_UPCOMING seed */
-      });
-  }, []);
+    void refreshDiscovery();
+  }, [refreshDiscovery]);
 
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
@@ -222,8 +282,8 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     toastTimer.current = setTimeout(() => setToastMessage(null), 3600);
   }, []);
 
-  const getActiveRoom = useCallback(() => {
-    return rooms.find((r) => r.id === activeRoomId) || rooms[0];
+  const getActiveRoom = useCallback((): LiveRoom | null => {
+    return rooms.find((r) => r.id === activeRoomId) || rooms[0] || null;
   }, [rooms, activeRoomId]);
 
   const getUserRole = useCallback(
@@ -427,6 +487,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     livekitIdentity,
     livekitCanPublish,
     supabaseMode,
+    discoveryFromSupabase,
     toggleTimezone: () =>
       setTimezoneMode((m) => (m === "LOCAL" ? "UTC" : "LOCAL")),
     setCategoryFilter,
@@ -454,7 +515,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     },
     openSpeakDrawer: (sessionTitle = "") => {
       const room = getActiveRoom();
-      setSpeakTargetTitle(sessionTitle || room.title);
+      setSpeakTargetTitle(sessionTitle || room?.title || "Upcoming session");
       setShowSpeakDrawer(true);
     },
     closeSpeakDrawer: () => setShowSpeakDrawer(false),
@@ -469,7 +530,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         setUserInitials(nextInitials);
       }
       const room = getActiveRoom();
-      if (!speakTargetTitle || speakTargetTitle === room.title) {
+      if (room && (!speakTargetTitle || speakTargetTitle === room.title)) {
         setUserRoleByRoom((prev) => ({ ...prev, [room.id]: "pending" }));
         setRooms((prev) =>
           prev.map((r) => {
@@ -625,6 +686,10 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     setTranscriptSearch,
     copyTranscript: async (roomId) => {
       const room = rooms.find((r) => r.id === roomId) || getActiveRoom();
+      if (!room) {
+        showToast("No active room transcript to copy.");
+        return;
+      }
       const lines = room.transcript.map(
         (t) =>
           `[${t.utcTime} UTC] ${t.speakerName} (${t.role}): ${t.text}`,
@@ -694,6 +759,39 @@ export function StudioProvider({ children }: { children: ReactNode }) {
           : `Session "${session.title}" added to the 24/7 Upcoming Schedule!`,
       );
     },
+    submitCoreHostSession: async (input) => {
+      if (!input.title.trim() || !input.hostName.trim() || !input.startsAt) {
+        return;
+      }
+      const session = await createCoreHostSessionApi(input);
+      if (session.status === "live") {
+        setRooms((prev) => {
+          const next = [
+            upcomingSessionToLiveRoom(session, 0),
+            ...prev.filter((r) => r.id !== session.id),
+          ];
+          roomsRef.current = next;
+          return next;
+        });
+        setActiveRoomId(session.id);
+      } else {
+        setUpcoming((prev) => [
+          session,
+          ...prev.filter((u) => u.id !== session.id),
+        ]);
+      }
+      // Re-sync from server when on Supabase so feed matches Postgres
+      if (supabaseMode === "supabase" || discoveryFromSupabase) {
+        await refreshDiscovery();
+      }
+      setShowProposeModal(false);
+      showToast(
+        session.status === "live"
+          ? `Live room "${session.title}" is on the Active Broadcast feed.`
+          : `Session "${session.title}" published to the Upcoming Schedule.`,
+      );
+    },
+    refreshDiscovery,
     showToast,
     getActiveRoom,
     getUserRole,
