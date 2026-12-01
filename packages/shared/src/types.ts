@@ -1,8 +1,15 @@
 export type UserRole = "listener" | "pending" | "speaker";
 
+/** Persisted host / speaker roles (baseline: magic-link hosts; core hosts publish immediately) */
+export type AppRole = "listener" | "speaker" | "host" | "core_host";
+
 export type TimezoneMode = "LOCAL" | "UTC";
 
 export type SessionStatus = "live" | "upcoming" | "pending_review" | "ended";
+
+export type SessionCreatePath = "core_host" | "community";
+
+export type SpeakerApplicationStatus = "pending" | "approved" | "declined";
 
 export interface Participant {
   id: string;
@@ -108,9 +115,42 @@ export interface ProposeSessionInput {
   abstract: string;
 }
 
+/** Core-host create path — lands as upcoming or live (never pending_review). */
+export interface CoreHostCreateSessionInput {
+  title: string;
+  category: string;
+  durationMin: number;
+  /** ISO-8601 start time (UTC) */
+  startsAt: string;
+  hostName: string;
+  hostEmail: string;
+  hostRole?: string;
+  abstract?: string;
+  status?: Extract<SessionStatus, "live" | "upcoming">;
+  hostId?: string;
+  slug?: string;
+  livekitRoomName?: string;
+}
+
+export interface ApproveSessionInput {
+  sessionId: string;
+  /** Optional core host approving the proposal */
+  approvedByHostId?: string;
+  /** Promote straight to live instead of upcoming */
+  asLive?: boolean;
+}
+
 export interface ReminderInput {
   sessionId: string;
   email: string;
+}
+
+export interface HostRecord {
+  id: string;
+  email: string;
+  displayName: string;
+  role: AppRole;
+  title: string;
 }
 
 export interface JoinTokenRequest {

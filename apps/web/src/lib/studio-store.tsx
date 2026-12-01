@@ -5,7 +5,6 @@ import {
   useCallback,
   useContext,
   useEffect,
-  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -18,13 +17,19 @@ import type {
   UpcomingSession,
   UserRole,
 } from "@audlyo/shared";
-import { createSupabaseClient } from "@audlyo/supabase";
 import { INITIAL_LIVE_ROOMS, INITIAL_UPCOMING } from "./data";
 import {
   connectLiveKitRoom,
   grantPublishViaApi,
   type LiveKitConnectionState,
 } from "./livekit-room";
+import {
+  clearReminderApi,
+  fetchDiscoverySessions,
+  fetchSupabaseStatus,
+  proposeSessionApi,
+  setReminderApi,
+} from "./sessions-api";
 import { cloneRooms, getInitials } from "./utils";
 
 type SubView = "discovery" | "room";
@@ -133,24 +138,15 @@ function startNextStreamingUtterance(
 }
 
 export function StudioProvider({ children }: { children: ReactNode }) {
-  const supabase = useMemo(
-    () =>
-      createSupabaseClient(
-        {
-          url: process.env.NEXT_PUBLIC_SUPABASE_URL,
-          anonKey: process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY,
-        },
-        INITIAL_UPCOMING,
-      ),
-    [],
-  );
-
   const [timezoneMode, setTimezoneMode] = useState<TimezoneMode>("LOCAL");
   const [rooms, setRooms] = useState<LiveRoom[]>(() =>
     cloneRooms(INITIAL_LIVE_ROOMS),
   );
   const [upcoming, setUpcoming] = useState<UpcomingSession[]>(() =>
     cloneRooms(INITIAL_UPCOMING),
+  );
+  const [supabaseMode, setSupabaseMode] = useState<"mock" | "supabase">(
+    "mock",
   );
   const [subView, setSubView] = useState<SubView>("discovery");
   const [activeRoomId, setActiveRoomId] = useState("room-scaling-2026");
@@ -194,7 +190,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   roomsRef.current = rooms;
   captionsRef.current = liveCaptionByRoom;
 
-  // Probe LiveKit mode once (never exposes secrets)
+  // Probe LiveKit + Supabase modes (never exposes secrets)
   useEffect(() => {
     void fetch("/api/livekit/status")
       .then((r) => r.json())
@@ -204,6 +200,20 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         }
       })
       .catch(() => setLivekitMode("mock"));
+
+    void fetchSupabaseStatus()
+      .then((s) => setSupabaseMode(s.mode))
+      .catch(() => setSupabaseMode("mock"));
+
+    // Discovery reads from Supabase when configured; mock seed otherwise
+    void fetchDiscoverySessions()
+      .then(({ mode, upcoming: rows }) => {
+        setSupabaseMode(mode);
+        if (rows.length) setUpcoming(rows);
+      })
+      .catch(() => {
+        /* keep INITIAL_UPCOMING seed */
+      });
   }, []);
 
   const showToast = useCallback((msg: string) => {
@@ -416,7 +426,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     livekitState,
     livekitIdentity,
     livekitCanPublish,
-    supabaseMode: supabase.mode,
+    supabaseMode,
     toggleTimezone: () =>
       setTimezoneMode((m) => (m === "LOCAL" ? "UTC" : "LOCAL")),
     setCategoryFilter,
@@ -658,13 +668,13 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       const item = upcoming.find((u) => u.id === upId);
       if (!item) return;
       if (item.reminded) {
-        await supabase.clearReminder(upId);
+        await clearReminderApi(upId, email);
         setUpcoming((prev) =>
           prev.map((u) => (u.id === upId ? { ...u, reminded: false } : u)),
         );
         showToast("Reminder removed.");
       } else {
-        await supabase.setReminder({ sessionId: upId, email });
+        await setReminderApi({ sessionId: upId, email });
         setUpcoming((prev) =>
           prev.map((u) => (u.id === upId ? { ...u, reminded: true } : u)),
         );
@@ -675,7 +685,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     closeProposeModal: () => setShowProposeModal(false),
     submitProposeSession: async (input) => {
       if (!input.title.trim() || !input.hostName.trim()) return;
-      const session = await supabase.proposeSession(input);
+      const session = await proposeSessionApi(input);
       setUpcoming((prev) => [session, ...prev]);
       setShowProposeModal(false);
       showToast(

@@ -1,6 +1,6 @@
 import { createLiveKitClient, type LiveKitClient } from "@audlyo/livekit";
-import { createSupabaseClient, type SupabaseClient } from "@audlyo/supabase";
-import { INITIAL_UPCOMING } from "./data";
+import type { SupabaseClient } from "@audlyo/supabase";
+import { getServerSupabase } from "./supabase-server";
 
 /** Server/client-safe factory: mocks when LiveKit / Supabase keys are unset. */
 export function getLiveKitClient(): LiveKitClient {
@@ -13,14 +13,7 @@ export function getLiveKitClient(): LiveKitClient {
 }
 
 export function getSupabaseClient(): SupabaseClient {
-  return createSupabaseClient(
-    {
-      url: process.env.NEXT_PUBLIC_SUPABASE_URL,
-      anonKey: process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY,
-      serviceRoleKey: process.env.SUPABASE_SERVICE_ROLE_KEY,
-    },
-    INITIAL_UPCOMING,
-  );
+  return getServerSupabase();
 }
 
 export function integrationStatus() {
