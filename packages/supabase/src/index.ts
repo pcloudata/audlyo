@@ -4,5 +4,16 @@ export {
   SupabaseCloudClient,
   type AuthSession,
   type SupabaseClient,
-  type SupabaseEnv,
 } from "./client";
+export {
+  isSupabaseAdminConfigured,
+  isSupabaseConfigured,
+  readSupabaseEnvFromProcess,
+  type SupabaseEnv,
+} from "./env";
+export {
+  proposeStartsAt,
+  sessionRowToUpcoming,
+  slugifyTitle,
+  type SessionRow,
+} from "./map";

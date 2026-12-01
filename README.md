@@ -18,7 +18,7 @@ Shared packages:
 
 - `@audlyo/shared` — domain types
 - `@audlyo/livekit` — token mint, RoomService publish grants, mock fallback
-- `@audlyo/supabase` — sessions / Remind Me / magic-link stubs + mock
+- `@audlyo/supabase` — sessions calendar / Remind Me / magic-link + mock fallback
 
 ## Repo layout
 
@@ -26,7 +26,7 @@ Shared packages:
 apps/web              Next.js Dark Broadcast Studio UI
 packages/shared       Shared TypeScript types
 packages/livekit      LiveKit adapter (mock | Cloud token + RoomService)
-packages/supabase     Supabase adapter (mock | cloud stub)
+packages/supabase     Supabase adapter + SQL migrations (mock | Cloud)
 ```
 
 ## How to run
@@ -65,13 +65,27 @@ Create a project at [cloud.livekit.io](https://cloud.livekit.io), copy **URL / A
 
 When these are **unset**, the app stays in **mock** mode (UI works; no WebRTC).
 
-### Supabase (later)
+### Supabase (session calendar)
 
 | Variable | Purpose |
 |---|---|
-| `NEXT_PUBLIC_SUPABASE_URL` | Supabase project URL |
-| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Supabase anon key |
-| `SUPABASE_SERVICE_ROLE_KEY` | Server-only (mail / admin later) |
+| `SUPABASE_URL` | Supabase project URL |
+| `SUPABASE_ANON_KEY` | Anon / publishable key (read, propose, remind, magic-link) |
+| `SUPABASE_SERVICE_ROLE_KEY` | Server-only — core-host create + approve |
+| `NEXT_PUBLIC_SUPABASE_URL` | Optional browser mirror of `SUPABASE_URL` |
+| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Optional browser mirror of `SUPABASE_ANON_KEY` |
+
+Apply SQL under `packages/supabase/migrations/` (schema + optional core-host seed). When keys are **unset**, discovery falls back to the mock seed.
+
+API surface:
+
+- `GET /api/supabase/status` — `{ mode, configured, adminConfigured }` (no secrets)
+- `GET /api/sessions` — discovery calendar (upcoming + pending_review)
+- `POST /api/sessions` — **core-host create** → `live` / `upcoming`
+- `POST /api/sessions/propose` — community propose → `pending_review`
+- `POST /api/sessions/:id/approve` — core-host approve → `upcoming` / `live`
+- `POST|DELETE /api/reminders` — Remind Me
+- `POST /api/auth/magic-link` — host magic-link (Auth OTP; mock when unset)
 
 Header pills show `LK:mock|livekit` and `SB:mock|supabase`. Live room stage chrome shows connection state.
 
@@ -99,8 +113,8 @@ API surface:
 3. **Live room** — stage, audience, ephemeral STT commentary (no permanent archive)
 4. **Request to speak** — step-up email/pitch → host queue
 5. **Host approve** — Demo: Host Controls pill (approve / decline / force mute) + LiveKit publish grant
-6. **Propose session** — community proposals enter as `pending_review`
-7. **Remind Me** — toggle reminder (mock email via Supabase interface)
+6. **Propose session** — community proposals enter as `pending_review` (core hosts create/approve via API)
+7. **Remind Me** — toggle reminder (Supabase `remind_me` when configured; mock otherwise)
 
 ## Visual system
 

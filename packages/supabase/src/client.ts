@@ -1,34 +1,48 @@
+import { createClient, type SupabaseClient as JsClient } from "@supabase/supabase-js";
 import type {
+  ApproveSessionInput,
+  CoreHostCreateSessionInput,
   ProposeSessionInput,
   ReminderInput,
   UpcomingSession,
 } from "@audlyo/shared";
+import {
+  isSupabaseAdminConfigured,
+  isSupabaseConfigured,
+  type SupabaseEnv,
+} from "./env";
+import {
+  proposeStartsAt,
+  sessionRowToUpcoming,
+  slugifyTitle,
+  type SessionRow,
+} from "./map";
 
 export interface AuthSession {
   email: string;
   /** Magic-link hosts only in v1 */
-  role: "host" | "speaker" | "listener";
+  role: "host" | "speaker" | "listener" | "core_host";
 }
 
 export interface SupabaseClient {
   readonly mode: "mock" | "supabase";
   isConfigured(): boolean;
-  listUpcoming(): Promise<UpcomingSession[]>;
+  listUpcoming(opts?: { remindEmail?: string }): Promise<UpcomingSession[]>;
+  listLive(): Promise<UpcomingSession[]>;
   proposeSession(input: ProposeSessionInput): Promise<UpcomingSession>;
+  /** Core-host create path — status live|upcoming immediately */
+  createSessionAsCoreHost(
+    input: CoreHostCreateSessionInput,
+  ): Promise<UpcomingSession>;
+  /** Approve community proposal: pending_review → upcoming|live */
+  approveSession(input: ApproveSessionInput): Promise<UpcomingSession>;
   setReminder(input: ReminderInput): Promise<{ reminded: boolean }>;
-  clearReminder(sessionId: string): Promise<{ reminded: boolean }>;
-  /** Host magic-link — stubbed until Auth is wired */
+  clearReminder(
+    sessionId: string,
+    email?: string,
+  ): Promise<{ reminded: boolean }>;
+  /** Host magic-link — uses Auth OTP when configured */
   requestHostMagicLink(email: string): Promise<{ sent: boolean; mock: boolean }>;
-}
-
-export interface SupabaseEnv {
-  url?: string;
-  anonKey?: string;
-  serviceRoleKey?: string;
-}
-
-function hasKeys(env: SupabaseEnv): boolean {
-  return Boolean(env.url && env.anonKey);
 }
 
 /**
@@ -37,12 +51,16 @@ function hasKeys(env: SupabaseEnv): boolean {
 export class MockSupabaseClient implements SupabaseClient {
   readonly mode = "mock" as const;
   private upcoming: UpcomingSession[] = [];
-  private reminders = new Set<string>();
+  private reminders = new Map<string, Set<string>>();
 
   constructor(seed: UpcomingSession[] = []) {
     this.upcoming = seed.map((s) => ({ ...s }));
     for (const s of this.upcoming) {
-      if (s.reminded) this.reminders.add(s.id);
+      if (s.reminded) {
+        const set = this.reminders.get(s.id) ?? new Set();
+        set.add(s.remindEmail || "*");
+        this.reminders.set(s.id, set);
+      }
     }
   }
 
@@ -50,11 +68,26 @@ export class MockSupabaseClient implements SupabaseClient {
     return false;
   }
 
-  async listUpcoming(): Promise<UpcomingSession[]> {
-    return this.upcoming.map((s) => ({
-      ...s,
-      reminded: this.reminders.has(s.id),
-    }));
+  private isReminded(id: string, email?: string): boolean {
+    const set = this.reminders.get(id);
+    if (!set || set.size === 0) return false;
+    if (!email) return set.size > 0;
+    return set.has(email) || set.has("*");
+  }
+
+  async listUpcoming(opts?: {
+    remindEmail?: string;
+  }): Promise<UpcomingSession[]> {
+    return this.upcoming
+      .filter((s) => s.status === "upcoming" || s.status === "pending_review")
+      .map((s) => ({
+        ...s,
+        reminded: this.isReminded(s.id, opts?.remindEmail),
+      }));
+  }
+
+  async listLive(): Promise<UpcomingSession[]> {
+    return this.upcoming.filter((s) => s.status === "live");
   }
 
   async proposeSession(input: ProposeSessionInput): Promise<UpcomingSession> {
@@ -78,12 +111,55 @@ export class MockSupabaseClient implements SupabaseClient {
       remindEmail: input.hostEmail,
     };
     this.upcoming.unshift(session);
-    this.reminders.add(session.id);
+    const set = this.reminders.get(session.id) ?? new Set();
+    set.add(input.hostEmail);
+    this.reminders.set(session.id, set);
     return session;
   }
 
+  async createSessionAsCoreHost(
+    input: CoreHostCreateSessionInput,
+  ): Promise<UpcomingSession> {
+    const starts = new Date(input.startsAt);
+    const session: UpcomingSession = {
+      id: `core-${Date.now()}`,
+      utcHour: starts.getUTCHours(),
+      utcMinute: starts.getUTCMinutes(),
+      dayOffset: 0,
+      dayLabel: "Today",
+      durationMin: input.durationMin,
+      category: input.category,
+      title: input.title,
+      abstract: input.abstract || "",
+      hostName: input.hostName,
+      hostRole: input.hostRole || "Core Session Host",
+      speakersCount: 1,
+      reminded: false,
+      status: input.status === "live" ? "live" : "upcoming",
+      remindEmail: input.hostEmail,
+    };
+    this.upcoming.unshift(session);
+    return session;
+  }
+
+  async approveSession(input: ApproveSessionInput): Promise<UpcomingSession> {
+    const item = this.upcoming.find((u) => u.id === input.sessionId);
+    if (!item) throw new Error(`Session not found: ${input.sessionId}`);
+    if (item.status !== "pending_review") {
+      throw new Error(`Session ${input.sessionId} is not pending_review`);
+    }
+    item.status = input.asLive ? "live" : "upcoming";
+    item.hostRole =
+      item.hostRole === "Community Session Host"
+        ? "Approved Session Host"
+        : item.hostRole;
+    return { ...item };
+  }
+
   async setReminder(input: ReminderInput): Promise<{ reminded: boolean }> {
-    this.reminders.add(input.sessionId);
+    const set = this.reminders.get(input.sessionId) ?? new Set();
+    set.add(input.email);
+    this.reminders.set(input.sessionId, set);
     const item = this.upcoming.find((u) => u.id === input.sessionId);
     if (item) {
       item.reminded = true;
@@ -92,14 +168,23 @@ export class MockSupabaseClient implements SupabaseClient {
     return { reminded: true };
   }
 
-  async clearReminder(sessionId: string): Promise<{ reminded: boolean }> {
-    this.reminders.delete(sessionId);
+  async clearReminder(
+    sessionId: string,
+    email?: string,
+  ): Promise<{ reminded: boolean }> {
+    if (email) {
+      this.reminders.get(sessionId)?.delete(email);
+    } else {
+      this.reminders.delete(sessionId);
+    }
     const item = this.upcoming.find((u) => u.id === sessionId);
     if (item) item.reminded = false;
     return { reminded: false };
   }
 
-  async requestHostMagicLink(_email: string): Promise<{ sent: boolean; mock: boolean }> {
+  async requestHostMagicLink(
+    _email: string,
+  ): Promise<{ sent: boolean; mock: boolean }> {
     return { sent: true, mock: true };
   }
 
@@ -109,8 +194,27 @@ export class MockSupabaseClient implements SupabaseClient {
   }
 }
 
+function adminClient(env: SupabaseEnv): JsClient {
+  if (!env.url || !env.serviceRoleKey) {
+    throw new Error("Supabase service role is not configured");
+  }
+  return createClient(env.url, env.serviceRoleKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+}
+
+function anonClient(env: SupabaseEnv): JsClient {
+  if (!env.url || !env.anonKey) {
+    throw new Error("Supabase anon client is not configured");
+  }
+  return createClient(env.url, env.anonKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+}
+
 /**
- * Placeholder for a real Supabase client (Postgres + Auth helpers).
+ * Real Supabase client (Postgres + Auth helpers).
+ * Core-host create/approve require SUPABASE_SERVICE_ROLE_KEY.
  */
 export class SupabaseCloudClient implements SupabaseClient {
   readonly mode = "supabase" as const;
@@ -118,29 +222,205 @@ export class SupabaseCloudClient implements SupabaseClient {
   constructor(private readonly env: SupabaseEnv) {}
 
   isConfigured(): boolean {
-    return hasKeys(this.env);
+    return isSupabaseConfigured(this.env);
   }
 
-  async listUpcoming(): Promise<UpcomingSession[]> {
-    throw new Error(
-      "Supabase client is configured but the query adapter is not implemented yet.",
+  private db(): JsClient {
+    // Prefer service role for server reads when available (bypasses RLS edge cases)
+    if (isSupabaseAdminConfigured(this.env)) return adminClient(this.env);
+    return anonClient(this.env);
+  }
+
+  private async remindedIds(
+    sessionIds: string[],
+    email?: string,
+  ): Promise<Set<string>> {
+    if (!email || sessionIds.length === 0) return new Set();
+    const { data, error } = await this.db()
+      .from("remind_me")
+      .select("session_id")
+      .eq("email", email)
+      .in("session_id", sessionIds);
+    if (error) throw new Error(`remind_me lookup failed: ${error.message}`);
+    return new Set((data ?? []).map((r: { session_id: string }) => r.session_id));
+  }
+
+  async listUpcoming(opts?: {
+    remindEmail?: string;
+  }): Promise<UpcomingSession[]> {
+    const { data, error } = await this.db()
+      .from("sessions")
+      .select("*")
+      .in("status", ["upcoming", "pending_review"])
+      .order("starts_at", { ascending: true });
+    if (error) throw new Error(`listUpcoming failed: ${error.message}`);
+    const rows = (data ?? []) as SessionRow[];
+    const reminded = await this.remindedIds(
+      rows.map((r) => r.id),
+      opts?.remindEmail,
     );
+    return rows.map((r) => sessionRowToUpcoming(r, reminded.has(r.id)));
   }
 
-  async proposeSession(_input: ProposeSessionInput): Promise<UpcomingSession> {
-    throw new Error("Supabase proposeSession not implemented yet.");
+  async listLive(): Promise<UpcomingSession[]> {
+    const { data, error } = await this.db()
+      .from("sessions")
+      .select("*")
+      .eq("status", "live")
+      .order("starts_at", { ascending: true });
+    if (error) throw new Error(`listLive failed: ${error.message}`);
+    return ((data ?? []) as SessionRow[]).map((r) => sessionRowToUpcoming(r));
   }
 
-  async setReminder(_input: ReminderInput): Promise<{ reminded: boolean }> {
-    throw new Error("Supabase setReminder not implemented yet.");
+  async proposeSession(input: ProposeSessionInput): Promise<UpcomingSession> {
+    const client = anonClient(this.env);
+    const slug = slugifyTitle(input.title);
+    const row = {
+      slug,
+      title: input.title.trim(),
+      abstract:
+        input.abstract?.trim() ||
+        "Community-proposed live deep dive open for global listeners and vetted guest speakers.",
+      category: input.category,
+      status: "pending_review" as const,
+      starts_at: proposeStartsAt(input.utcHour),
+      duration_min: input.durationMin,
+      host_name: input.hostName.trim(),
+      host_role: "Community Session Host",
+      host_email: input.hostEmail.trim(),
+      speakers_count: 1,
+      livekit_room_name: slug,
+      created_by_path: "community",
+    };
+    const { data, error } = await client
+      .from("sessions")
+      .insert(row)
+      .select("*")
+      .single();
+    if (error) throw new Error(`proposeSession failed: ${error.message}`);
+
+    // Auto-remind proposer (best-effort)
+    if (input.hostEmail) {
+      await client.from("remind_me").upsert(
+        { session_id: data.id, email: input.hostEmail.trim() },
+        { onConflict: "session_id,email" },
+      );
+    }
+
+    return sessionRowToUpcoming(data as SessionRow, true);
   }
 
-  async clearReminder(_sessionId: string): Promise<{ reminded: boolean }> {
-    throw new Error("Supabase clearReminder not implemented yet.");
+  async createSessionAsCoreHost(
+    input: CoreHostCreateSessionInput,
+  ): Promise<UpcomingSession> {
+    if (!isSupabaseAdminConfigured(this.env)) {
+      throw new Error(
+        "Core-host create requires SUPABASE_SERVICE_ROLE_KEY on the server",
+      );
+    }
+    const client = adminClient(this.env);
+    const slug = input.slug || slugifyTitle(input.title);
+    const status = input.status === "live" ? "live" : "upcoming";
+    const row = {
+      slug,
+      title: input.title.trim(),
+      abstract: input.abstract?.trim() || "",
+      category: input.category,
+      status,
+      starts_at: input.startsAt,
+      duration_min: input.durationMin,
+      host_id: input.hostId ?? null,
+      host_name: input.hostName.trim(),
+      host_role: input.hostRole || "Core Session Host",
+      host_email: input.hostEmail.trim(),
+      speakers_count: 1,
+      livekit_room_name: input.livekitRoomName || slug,
+      created_by_path: "core_host",
+      approved_at: new Date().toISOString(),
+      approved_by: input.hostId ?? null,
+    };
+    const { data, error } = await client
+      .from("sessions")
+      .insert(row)
+      .select("*")
+      .single();
+    if (error) throw new Error(`createSessionAsCoreHost failed: ${error.message}`);
+    return sessionRowToUpcoming(data as SessionRow, false);
   }
 
-  async requestHostMagicLink(_email: string): Promise<{ sent: boolean; mock: boolean }> {
-    throw new Error("Supabase magic-link not implemented yet.");
+  async approveSession(input: ApproveSessionInput): Promise<UpcomingSession> {
+    if (!isSupabaseAdminConfigured(this.env)) {
+      throw new Error(
+        "Approve requires SUPABASE_SERVICE_ROLE_KEY on the server",
+      );
+    }
+    const client = adminClient(this.env);
+    const nextStatus = input.asLive ? "live" : "upcoming";
+    const { data, error } = await client
+      .from("sessions")
+      .update({
+        status: nextStatus,
+        approved_at: new Date().toISOString(),
+        approved_by: input.approvedByHostId ?? null,
+        host_role: "Approved Session Host",
+      })
+      .eq("id", input.sessionId)
+      .eq("status", "pending_review")
+      .select("*")
+      .single();
+    if (error) throw new Error(`approveSession failed: ${error.message}`);
+    return sessionRowToUpcoming(data as SessionRow, false);
+  }
+
+  async setReminder(input: ReminderInput): Promise<{ reminded: boolean }> {
+    const client = anonClient(this.env);
+    const { error } = await client.from("remind_me").upsert(
+      {
+        session_id: input.sessionId,
+        email: input.email.trim(),
+      },
+      { onConflict: "session_id,email" },
+    );
+    if (error) throw new Error(`setReminder failed: ${error.message}`);
+    return { reminded: true };
+  }
+
+  async clearReminder(
+    sessionId: string,
+    email?: string,
+  ): Promise<{ reminded: boolean }> {
+    const client = anonClient(this.env);
+    let query = client.from("remind_me").delete().eq("session_id", sessionId);
+    if (email) query = query.eq("email", email);
+    const { error } = await query;
+    if (error) throw new Error(`clearReminder failed: ${error.message}`);
+    return { reminded: false };
+  }
+
+  /**
+   * Magic-link for hosts/speakers via Supabase Auth OTP.
+   * Stubbed: returns mock when Auth env incomplete; never invents secrets.
+   */
+  async requestHostMagicLink(
+    email: string,
+  ): Promise<{ sent: boolean; mock: boolean }> {
+    const trimmed = email.trim();
+    if (!trimmed) throw new Error("email is required");
+    if (!isSupabaseConfigured(this.env)) {
+      return { sent: true, mock: true };
+    }
+    const client = anonClient(this.env);
+    const { error } = await client.auth.signInWithOtp({
+      email: trimmed,
+      options: {
+        shouldCreateUser: true,
+      },
+    });
+    if (error) {
+      // Soft-fail: keep hook callable before Auth email templates are configured
+      return { sent: false, mock: false };
+    }
+    return { sent: true, mock: false };
   }
 }
 
@@ -148,7 +428,7 @@ export function createSupabaseClient(
   env: SupabaseEnv = {},
   seed: UpcomingSession[] = [],
 ): SupabaseClient {
-  if (hasKeys(env)) {
+  if (isSupabaseConfigured(env)) {
     return new SupabaseCloudClient(env);
   }
   return new MockSupabaseClient(seed);
