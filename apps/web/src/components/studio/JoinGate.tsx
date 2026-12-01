@@ -30,6 +30,8 @@ export function JoinGate() {
   const targetRoom =
     rooms.find((r) => r.id === pendingJoinRoomId) || getActiveRoom();
 
+  if (!targetRoom) return null;
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
       <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-[#141820] p-6 text-slate-100 shadow-2xl">

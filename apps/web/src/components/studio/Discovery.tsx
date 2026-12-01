@@ -27,6 +27,8 @@ export function Discovery() {
     initiateJoinRoom,
     toggleRemind,
     openSpeakDrawer,
+    openProposeModal,
+    discoveryFromSupabase,
   } = useStudio();
 
   const filteredUpcoming = upcoming.filter((item) => {
@@ -54,6 +56,25 @@ export function Discovery() {
           </span>
         </div>
 
+        {rooms.length === 0 ? (
+          <div className="rounded-2xl border border-dashed border-[#232936] bg-[#141820]/60 px-6 py-12 text-center">
+            <h3 className="text-base font-bold text-white">
+              No live rooms yet
+            </h3>
+            <p className="mx-auto mt-2 max-w-md text-xs leading-relaxed text-slate-400">
+              {discoveryFromSupabase
+                ? "Supabase is connected and the sessions calendar is empty. Create a core-host session as live, or propose one for review."
+                : "No active broadcasts right now. Propose a session or create one as a core host."}
+            </p>
+            <button
+              type="button"
+              onClick={openProposeModal}
+              className="mt-5 cursor-pointer rounded-xl bg-orange-500 px-5 py-2.5 text-xs font-semibold text-white hover:bg-orange-600"
+            >
+              Propose / Create Session
+            </button>
+          </div>
+        ) : (
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           {rooms.map((room) => {
             const isCurrent = Boolean(userName) && activeRoomId === room.id;
@@ -164,6 +185,7 @@ export function Discovery() {
             );
           })}
         </div>
+        )}
       </section>
 
       <section className="mt-10">
@@ -213,6 +235,25 @@ export function Discovery() {
           </div>
         </div>
 
+        {filteredUpcoming.length === 0 ? (
+          <div className="rounded-2xl border border-dashed border-[#232936] bg-[#141820]/60 px-6 py-10 text-center">
+            <h3 className="text-sm font-bold text-white">
+              No upcoming sessions
+            </h3>
+            <p className="mx-auto mt-2 max-w-md text-xs text-slate-400">
+              {discoveryFromSupabase
+                ? "The calendar is empty in Supabase. Use Core host create to publish a real session."
+                : "Nothing scheduled yet for this filter."}
+            </p>
+            <button
+              type="button"
+              onClick={openProposeModal}
+              className="mt-4 cursor-pointer rounded-xl border border-orange-500/40 bg-orange-500/15 px-4 py-2 text-xs font-semibold text-orange-300 hover:bg-orange-500/25"
+            >
+              Propose / Create Session
+            </button>
+          </div>
+        ) : (
         <div className="divide-y divide-[#232936] rounded-2xl border border-[#232936] bg-[#141820]">
           {filteredUpcoming.map((item) => (
             <div
@@ -279,6 +320,7 @@ export function Discovery() {
             </div>
           ))}
         </div>
+        )}
       </section>
     </>
   );

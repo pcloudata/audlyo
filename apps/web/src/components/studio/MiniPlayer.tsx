@@ -18,6 +18,7 @@ export function MiniPlayer() {
   if (subView !== "discovery" || !userName) return null;
 
   const room = getActiveRoom();
+  if (!room) return null;
   const streaming = liveCaptionByRoom[room.id];
   const last = room.transcript[room.transcript.length - 1];
   const speakerName =

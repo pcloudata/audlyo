@@ -113,7 +113,7 @@ export function HostModerationPanel({ room }: { room: LiveRoom }) {
 
 export function HostDemoPill() {
   const { hostDemoMode, toggleHostDemo, getActiveRoom } = useStudio();
-  const pendingCount = getActiveRoom().pendingRequests.length;
+  const pendingCount = getActiveRoom()?.pendingRequests.length ?? 0;
 
   return (
     <div className="fixed bottom-4 right-4 z-40 flex items-center gap-2">

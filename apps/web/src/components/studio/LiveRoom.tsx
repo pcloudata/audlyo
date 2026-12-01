@@ -38,6 +38,23 @@ export function LiveRoom() {
   } = useStudio();
 
   const room = getActiveRoom();
+  if (!room) {
+    return (
+      <div className="rounded-2xl border border-dashed border-[#232936] bg-[#141820]/60 px-6 py-16 text-center">
+        <h2 className="text-lg font-bold text-white">No live room selected</h2>
+        <p className="mt-2 text-xs text-slate-400">
+          Return to the schedule and join an active broadcast.
+        </p>
+        <button
+          type="button"
+          onClick={backToSchedule}
+          className="mt-5 cursor-pointer rounded-xl bg-orange-500 px-5 py-2 text-xs font-semibold text-white"
+        >
+          Back to Schedule
+        </button>
+      </div>
+    );
+  }
   const role = getUserRole(room.id);
   const stageCount =
     1 + room.speakers.length + (role === "speaker" ? 1 : 0);
