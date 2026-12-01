@@ -1,0 +1,611 @@
+"use client";
+
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import type {
+  LiveCaption,
+  LiveRoom,
+  ProposeSessionInput,
+  TimezoneMode,
+  UpcomingSession,
+  UserRole,
+} from "@audlyo/shared";
+import { createLiveKitClient } from "@audlyo/livekit";
+import { createSupabaseClient } from "@audlyo/supabase";
+import { INITIAL_LIVE_ROOMS, INITIAL_UPCOMING } from "./data";
+import { cloneRooms, getInitials } from "./utils";
+
+type SubView = "discovery" | "room";
+
+interface StudioState {
+  timezoneMode: TimezoneMode;
+  rooms: LiveRoom[];
+  upcoming: UpcomingSession[];
+  subView: SubView;
+  activeRoomId: string;
+  categoryFilter: string;
+  dayFilter: string;
+  userName: string;
+  userInitials: string;
+  pendingJoinRoomId: string | null;
+  audioMuted: boolean;
+  userRoleByRoom: Record<string, UserRole>;
+  userMicMuted: boolean;
+  hostDemoMode: boolean;
+  transcriptAutoScroll: boolean;
+  transcriptShowTimestamps: boolean;
+  transcriptSearch: string;
+  liveCaptionByRoom: Record<string, LiveCaption>;
+  showSpeakDrawer: boolean;
+  speakTargetTitle: string;
+  showProposeModal: boolean;
+  toastMessage: string | null;
+  livekitMode: "mock" | "livekit";
+  supabaseMode: "mock" | "supabase";
+}
+
+interface StudioActions {
+  toggleTimezone: () => void;
+  setCategoryFilter: (cat: string) => void;
+  setDayFilter: (day: string) => void;
+  initiateJoinRoom: (roomId: string) => void;
+  submitListenerJoin: (name: string, consented: boolean) => void;
+  closeJoinModal: () => void;
+  backToSchedule: () => void;
+  toggleAudioMute: () => void;
+  toggleUserMic: () => void;
+  openSpeakDrawer: (sessionTitle?: string) => void;
+  closeSpeakDrawer: () => void;
+  submitSpeakerRequest: (input: {
+    name: string;
+    email: string;
+    profileUrl: string;
+    pitch: string;
+  }) => void;
+  toggleHostDemo: () => void;
+  approveRequest: (roomId: string, reqId: string) => void;
+  declineRequest: (roomId: string, reqId: string) => void;
+  toggleSpeakerMuteByHost: (roomId: string, speakerId: string) => void;
+  demoteSelfToListener: (roomId: string) => void;
+  toggleTranscriptAutoScroll: () => void;
+  toggleTranscriptTimestamps: () => void;
+  setTranscriptSearch: (val: string) => void;
+  copyTranscript: (roomId: string) => Promise<void>;
+  submitUserSpokenLine: (roomId: string, text: string) => void;
+  toggleRemind: (upId: string, email?: string) => Promise<void>;
+  openProposeModal: () => void;
+  closeProposeModal: () => void;
+  submitProposeSession: (input: ProposeSessionInput) => Promise<void>;
+  showToast: (msg: string) => void;
+  getActiveRoom: () => LiveRoom;
+  getUserRole: (roomId: string) => UserRole;
+  getTotalListeners: () => number;
+}
+
+type StudioContextValue = StudioState & StudioActions;
+
+const StudioContext = createContext<StudioContextValue | null>(null);
+
+function startNextStreamingUtterance(
+  room: LiveRoom,
+  captions: Record<string, LiveCaption>,
+): Record<string, LiveCaption> {
+  if (!room.scriptQueue.length) return captions;
+  const item = room.scriptQueue[room.scriptCursor % room.scriptQueue.length];
+  room.scriptCursor += 1;
+
+  const all = [room.host, ...room.speakers];
+  const speaker = all.find((p) => p.id === item.speakerId) || room.host;
+  speaker.isMuted = false;
+  all.forEach((p) => {
+    p.isSpeaking = p.id === speaker.id;
+  });
+
+  const words = item.text.split(" ");
+  return {
+    ...captions,
+    [room.id]: {
+      speakerId: speaker.id,
+      speakerName: speaker.name,
+      role: speaker.id === room.host.id ? "Host" : "Speaker",
+      initials: speaker.initials,
+      color: speaker.color,
+      words,
+      wordIndex: 2,
+      visibleText: words.slice(0, 2).join(" "),
+    },
+  };
+}
+
+export function StudioProvider({ children }: { children: ReactNode }) {
+  const livekit = useMemo(
+    () =>
+      createLiveKitClient({
+        url: process.env.NEXT_PUBLIC_LIVEKIT_URL,
+        publicUrl: process.env.NEXT_PUBLIC_LIVEKIT_URL,
+        apiKey: process.env.LIVEKIT_API_KEY,
+        apiSecret: process.env.LIVEKIT_API_SECRET,
+      }),
+    [],
+  );
+  const supabase = useMemo(
+    () =>
+      createSupabaseClient(
+        {
+          url: process.env.NEXT_PUBLIC_SUPABASE_URL,
+          anonKey: process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY,
+        },
+        INITIAL_UPCOMING,
+      ),
+    [],
+  );
+
+  const [timezoneMode, setTimezoneMode] = useState<TimezoneMode>("LOCAL");
+  const [rooms, setRooms] = useState<LiveRoom[]>(() =>
+    cloneRooms(INITIAL_LIVE_ROOMS),
+  );
+  const [upcoming, setUpcoming] = useState<UpcomingSession[]>(() =>
+    cloneRooms(INITIAL_UPCOMING),
+  );
+  const [subView, setSubView] = useState<SubView>("discovery");
+  const [activeRoomId, setActiveRoomId] = useState("room-scaling-2026");
+  const [categoryFilter, setCategoryFilter] = useState("All");
+  const [dayFilter, setDayFilter] = useState("All");
+  const [userName, setUserName] = useState("");
+  const [userInitials, setUserInitials] = useState("");
+  const [pendingJoinRoomId, setPendingJoinRoomId] = useState<string | null>(
+    null,
+  );
+  const [audioMuted, setAudioMuted] = useState(false);
+  const [userRoleByRoom, setUserRoleByRoom] = useState<Record<string, UserRole>>(
+    {},
+  );
+  const [userMicMuted, setUserMicMuted] = useState(false);
+  const [hostDemoMode, setHostDemoMode] = useState(false);
+  const [transcriptAutoScroll, setTranscriptAutoScroll] = useState(true);
+  const [transcriptShowTimestamps, setTranscriptShowTimestamps] =
+    useState(true);
+  const [transcriptSearch, setTranscriptSearch] = useState("");
+  const [liveCaptionByRoom, setLiveCaptionByRoom] = useState<
+    Record<string, LiveCaption>
+  >({});
+  const [showSpeakDrawer, setShowSpeakDrawer] = useState(false);
+  const [speakTargetTitle, setSpeakTargetTitle] = useState("");
+  const [showProposeModal, setShowProposeModal] = useState(false);
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const roomsRef = useRef(rooms);
+  const captionsRef = useRef(liveCaptionByRoom);
+  roomsRef.current = rooms;
+  captionsRef.current = liveCaptionByRoom;
+
+  const showToast = useCallback((msg: string) => {
+    setToastMessage(msg);
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToastMessage(null), 3600);
+  }, []);
+
+  const getActiveRoom = useCallback(() => {
+    return rooms.find((r) => r.id === activeRoomId) || rooms[0];
+  }, [rooms, activeRoomId]);
+
+  const getUserRole = useCallback(
+    (roomId: string): UserRole => userRoleByRoom[roomId] || "listener",
+    [userRoleByRoom],
+  );
+
+  const getTotalListeners = useCallback(
+    () => rooms.reduce((acc, r) => acc + r.listenersCount, 0),
+    [rooms],
+  );
+
+  // Ephemeral live captions: boot once + word-by-word ticker via refs
+  // (avoids nested setState / Strict Mode double-commits duplicating lines)
+  useEffect(() => {
+    const nextRooms = cloneRooms(roomsRef.current);
+    let captions: Record<string, LiveCaption> = {};
+    nextRooms.forEach((room) => {
+      captions = startNextStreamingUtterance(room, captions);
+    });
+    roomsRef.current = nextRooms;
+    captionsRef.current = captions;
+    setRooms(nextRooms);
+    setLiveCaptionByRoom(captions);
+
+    const id = setInterval(() => {
+      const next = cloneRooms(roomsRef.current);
+      let nextCaptions = { ...captionsRef.current };
+      let changed = false;
+
+      next.forEach((room) => {
+        const caption = nextCaptions[room.id];
+        if (!caption) {
+          nextCaptions = startNextStreamingUtterance(room, nextCaptions);
+          changed = true;
+          return;
+        }
+        if (caption.wordIndex < caption.words.length) {
+          const wordIndex = Math.min(
+            caption.words.length,
+            caption.wordIndex + 3,
+          );
+          nextCaptions[room.id] = {
+            ...caption,
+            wordIndex,
+            visibleText: caption.words.slice(0, wordIndex).join(" "),
+          };
+          changed = true;
+          return;
+        }
+
+        const fullText = caption.words.join(" ");
+        const last = room.transcript[room.transcript.length - 1];
+        if (!last || last.text !== fullText) {
+          room.transcript.push({
+            id: `tr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            speakerId: caption.speakerId,
+            speakerName: caption.speakerName,
+            role: caption.role,
+            initials: caption.initials,
+            color: caption.color,
+            utcTime: new Date().toISOString().slice(11, 19),
+            text: fullText,
+          });
+          if (room.transcript.length > 40) room.transcript.shift();
+        }
+        const rest = { ...nextCaptions };
+        delete rest[room.id];
+        nextCaptions = startNextStreamingUtterance(room, rest);
+        changed = true;
+      });
+
+      if (!changed) return;
+      roomsRef.current = next;
+      captionsRef.current = nextCaptions;
+      setRooms(next);
+      setLiveCaptionByRoom(nextCaptions);
+    }, 950);
+
+    return () => clearInterval(id);
+  }, []);
+
+  const enterRoomDirectly = useCallback(
+    async (roomId: string) => {
+      setActiveRoomId(roomId);
+      setSubView("room");
+      try {
+        await livekit.connect({
+          roomId,
+          displayName: userName || "Listener",
+          role: userRoleByRoom[roomId] || "listener",
+        });
+      } catch {
+        // Mock never throws; live adapter may until SDK lands.
+      }
+    },
+    [livekit, userName, userRoleByRoom],
+  );
+
+  const initiateJoinRoom = useCallback(
+    (roomId: string) => {
+      if (!userName) {
+        setPendingJoinRoomId(roomId);
+        return;
+      }
+      void enterRoomDirectly(roomId);
+    },
+    [userName, enterRoomDirectly],
+  );
+
+  const submitListenerJoin = useCallback(
+    (name: string, consented: boolean) => {
+      const trimmed = name.trim();
+      if (!trimmed) return;
+      if (!consented) {
+        showToast(
+          "Please acknowledge the regional policy & community guidelines.",
+        );
+        return;
+      }
+      const initials = getInitials(trimmed);
+      setUserName(trimmed);
+      setUserInitials(initials);
+      const targetRoom = pendingJoinRoomId || activeRoomId;
+      setPendingJoinRoomId(null);
+      setRooms((prev) =>
+        prev.map((r) =>
+          r.id === targetRoom
+            ? { ...r, listenersCount: r.listenersCount + 1 }
+            : r,
+        ),
+      );
+      void enterRoomDirectly(targetRoom);
+      showToast(`Joined as ${trimmed} (Account-light session active)`);
+    },
+    [pendingJoinRoomId, activeRoomId, enterRoomDirectly, showToast],
+  );
+
+  const value: StudioContextValue = {
+    timezoneMode,
+    rooms,
+    upcoming,
+    subView,
+    activeRoomId,
+    categoryFilter,
+    dayFilter,
+    userName,
+    userInitials,
+    pendingJoinRoomId,
+    audioMuted,
+    userRoleByRoom,
+    userMicMuted,
+    hostDemoMode,
+    transcriptAutoScroll,
+    transcriptShowTimestamps,
+    transcriptSearch,
+    liveCaptionByRoom,
+    showSpeakDrawer,
+    speakTargetTitle,
+    showProposeModal,
+    toastMessage,
+    livekitMode: livekit.mode,
+    supabaseMode: supabase.mode,
+    toggleTimezone: () =>
+      setTimezoneMode((m) => (m === "LOCAL" ? "UTC" : "LOCAL")),
+    setCategoryFilter,
+    setDayFilter,
+    initiateJoinRoom,
+    submitListenerJoin,
+    closeJoinModal: () => setPendingJoinRoomId(null),
+    backToSchedule: () => setSubView("discovery"),
+    toggleAudioMute: () => setAudioMuted((m) => !m),
+    toggleUserMic: () => {
+      setUserMicMuted((m) => {
+        const next = !m;
+        void livekit.setMicEnabled(!next);
+        return next;
+      });
+    },
+    openSpeakDrawer: (sessionTitle = "") => {
+      const room = getActiveRoom();
+      setSpeakTargetTitle(sessionTitle || room.title);
+      setShowSpeakDrawer(true);
+    },
+    closeSpeakDrawer: () => setShowSpeakDrawer(false),
+    submitSpeakerRequest: (input) => {
+      const nameVal = (input.name || userName || "Guest Researcher").trim();
+      let nextName = userName;
+      let nextInitials = userInitials;
+      if (!userName) {
+        nextName = nameVal;
+        nextInitials = getInitials(nameVal);
+        setUserName(nextName);
+        setUserInitials(nextInitials);
+      }
+      const room = getActiveRoom();
+      if (!speakTargetTitle || speakTargetTitle === room.title) {
+        setUserRoleByRoom((prev) => ({ ...prev, [room.id]: "pending" }));
+        setRooms((prev) =>
+          prev.map((r) => {
+            if (r.id !== room.id) return r;
+            return {
+              ...r,
+              pendingRequests: [
+                {
+                  id: `req-user-${Date.now()}`,
+                  isCurrentUser: true,
+                  name: nextName,
+                  email: input.email || "speaker@domain.com",
+                  profileUrl: input.profileUrl || "https://linkedin.com/in/speaker",
+                  pitch:
+                    input.pitch ||
+                    "Would love to contribute a quick insight to this discussion.",
+                },
+                ...r.pendingRequests,
+              ],
+            };
+          }),
+        );
+        showToast(
+          'Hand raised! Toggle "Demo: Host Controls" to approve yourself onto Stage.',
+        );
+      } else {
+        showToast(`Speaker application submitted for "${speakTargetTitle}".`);
+      }
+      setShowSpeakDrawer(false);
+    },
+    toggleHostDemo: () => setHostDemoMode((v) => !v),
+    approveRequest: (roomId, reqId) => {
+      setRooms((prev) =>
+        prev.map((room) => {
+          if (room.id !== roomId) return room;
+          const idx = room.pendingRequests.findIndex((r) => r.id === reqId);
+          if (idx === -1) return room;
+          const req = room.pendingRequests[idx];
+          const pendingRequests = room.pendingRequests.filter(
+            (r) => r.id !== reqId,
+          );
+          if (req.isCurrentUser) {
+            setUserRoleByRoom((roles) => ({ ...roles, [roomId]: "speaker" }));
+            setUserMicMuted(false);
+            void livekit.setMicEnabled(true);
+            showToast(
+              "Promoted to Stage! Your microphone permission is now active.",
+            );
+            return { ...room, pendingRequests };
+          }
+          showToast(`${req.name} promoted to Stage.`);
+          return {
+            ...room,
+            pendingRequests,
+            speakers: [
+              ...room.speakers,
+              {
+                id: `sp-${Date.now()}`,
+                name: req.name,
+                role: "Guest Speaker",
+                initials: getInitials(req.name),
+                color: "from-fuchsia-500 to-purple-600",
+                isSpeaking: false,
+                isMuted: false,
+                verified: true,
+              },
+            ],
+          };
+        }),
+      );
+    },
+    declineRequest: (roomId, reqId) => {
+      setRooms((prev) =>
+        prev.map((room) => {
+          if (room.id !== roomId) return room;
+          const req = room.pendingRequests.find((r) => r.id === reqId);
+          if (!req) return room;
+          if (req.isCurrentUser) {
+            setUserRoleByRoom((roles) => ({ ...roles, [roomId]: "listener" }));
+          }
+          showToast(`Declined request from ${req.name}.`);
+          return {
+            ...room,
+            pendingRequests: room.pendingRequests.filter((r) => r.id !== reqId),
+          };
+        }),
+      );
+    },
+    toggleSpeakerMuteByHost: (roomId, speakerId) => {
+      setRooms((prev) =>
+        prev.map((room) => {
+          if (room.id !== roomId) return room;
+          if (room.host.id === speakerId) {
+            const isMuted = !room.host.isMuted;
+            void livekit.setSpeakerMuted(speakerId, isMuted);
+            return {
+              ...room,
+              host: {
+                ...room.host,
+                isMuted,
+                isSpeaking: isMuted ? false : room.host.isSpeaking,
+              },
+            };
+          }
+          return {
+            ...room,
+            speakers: room.speakers.map((sp) => {
+              if (sp.id !== speakerId) return sp;
+              const isMuted = !sp.isMuted;
+              void livekit.setSpeakerMuted(speakerId, isMuted);
+              return {
+                ...sp,
+                isMuted,
+                isSpeaking: isMuted ? false : sp.isSpeaking,
+              };
+            }),
+          };
+        }),
+      );
+    },
+    demoteSelfToListener: (roomId) => {
+      setUserRoleByRoom((prev) => ({ ...prev, [roomId]: "listener" }));
+      void livekit.setMicEnabled(false);
+      showToast("Returned to Audience as Listener.");
+    },
+    toggleTranscriptAutoScroll: () =>
+      setTranscriptAutoScroll((v) => !v),
+    toggleTranscriptTimestamps: () =>
+      setTranscriptShowTimestamps((v) => !v),
+    setTranscriptSearch,
+    copyTranscript: async (roomId) => {
+      const room = rooms.find((r) => r.id === roomId) || getActiveRoom();
+      const lines = room.transcript.map(
+        (t) =>
+          `[${t.utcTime} UTC] ${t.speakerName} (${t.role}): ${t.text}`,
+      );
+      const full = `AUDLYO LIVE TRANSCRIPT — ${room.title}\n--------------------------------------------------\n${lines.join("\n\n")}`;
+      try {
+        await navigator.clipboard.writeText(full);
+        showToast("Full session transcript copied to clipboard!");
+      } catch {
+        showToast("Unable to copy transcript.");
+      }
+    },
+    submitUserSpokenLine: (roomId, text) => {
+      const trimmed = text.trim();
+      if (!trimmed) return;
+      const nowUtc = new Date().toISOString().slice(11, 19);
+      setRooms((prev) =>
+        prev.map((room) => {
+          if (room.id !== roomId) return room;
+          return {
+            ...room,
+            transcript: [
+              ...room.transcript,
+              {
+                id: `tr-user-${Date.now()}`,
+                speakerId: "current-user",
+                speakerName: userName || "You",
+                role: "Speaker (You)",
+                initials: userInitials || "YO",
+                color: "from-emerald-500 to-teal-600",
+                utcTime: nowUtc,
+                text: trimmed,
+              },
+            ],
+          };
+        }),
+      );
+      showToast("Spoken commentary transcribed live to the room!");
+    },
+    toggleRemind: async (upId, email = "listener@example.com") => {
+      const item = upcoming.find((u) => u.id === upId);
+      if (!item) return;
+      if (item.reminded) {
+        await supabase.clearReminder(upId);
+        setUpcoming((prev) =>
+          prev.map((u) => (u.id === upId ? { ...u, reminded: false } : u)),
+        );
+        showToast("Reminder removed.");
+      } else {
+        await supabase.setReminder({ sessionId: upId, email });
+        setUpcoming((prev) =>
+          prev.map((u) => (u.id === upId ? { ...u, reminded: true } : u)),
+        );
+        showToast(`Reminder set for "${item.title}"`);
+      }
+    },
+    openProposeModal: () => setShowProposeModal(true),
+    closeProposeModal: () => setShowProposeModal(false),
+    submitProposeSession: async (input) => {
+      if (!input.title.trim() || !input.hostName.trim()) return;
+      const session = await supabase.proposeSession(input);
+      setUpcoming((prev) => [session, ...prev]);
+      setShowProposeModal(false);
+      showToast(
+        session.status === "pending_review"
+          ? `Session "${session.title}" submitted for host review (pending_review).`
+          : `Session "${session.title}" added to the 24/7 Upcoming Schedule!`,
+      );
+    },
+    showToast,
+    getActiveRoom,
+    getUserRole,
+    getTotalListeners,
+  };
+
+  return (
+    <StudioContext.Provider value={value}>{children}</StudioContext.Provider>
+  );
+}
+
+export function useStudio() {
+  const ctx = useContext(StudioContext);
+  if (!ctx) throw new Error("useStudio must be used within StudioProvider");
+  return ctx;
+}
