@@ -28,12 +28,51 @@ export interface LiveKitConfigDiagnosis {
   urlHostsMatch: boolean | null;
   /** First 8 chars of API key for dashboard cross-check — not a secret. */
   apiKeyPrefix: string | null;
+  /** Length of API key after sanitization — not the key. */
+  apiKeyLen: number | null;
+  /** Length of API secret after sanitization — not the secret. */
+  apiSecretLen: number | null;
+  /**
+   * True when the raw secret looked like it was wrapped in quotes before
+   * sanitization (common Vercel/.env paste mistake).
+   */
+  apiSecretHadWrappingQuotes: boolean;
 }
 
-function trimOrUndefined(value: string | undefined): string | undefined {
+/**
+ * Sanitize a process env value for LiveKit credentials.
+ * Trims whitespace/BOM/CR, strips zero-width chars, and removes a single
+ * matching pair of wrapping quotes (Vercel paste from `.env` files).
+ */
+export function sanitizeEnvValue(value: string | undefined): string | undefined {
   if (value == null) return undefined;
-  const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : undefined;
+  let v = value.replace(/^\uFEFF/, "").replace(/[\u200B-\u200D\uFEFF]/g, "");
+  v = v.trim().replace(/\r\n/g, "\n").replace(/\r/g, "");
+  v = v.trim();
+  if (
+    v.length >= 2 &&
+    ((v.startsWith('"') && v.endsWith('"')) ||
+      (v.startsWith("'") && v.endsWith("'")))
+  ) {
+    v = v.slice(1, -1).trim();
+  }
+  return v.length > 0 ? v : undefined;
+}
+
+/** @deprecated use sanitizeEnvValue — kept for call-site clarity in older tests. */
+function trimOrUndefined(value: string | undefined): string | undefined {
+  return sanitizeEnvValue(value);
+}
+
+/** True when raw value (before sanitize) has matching wrapping quotes after trim. */
+export function hasWrappingQuotes(value: string | undefined): boolean {
+  if (value == null) return false;
+  const v = value.replace(/^\uFEFF/, "").trim();
+  return (
+    v.length >= 2 &&
+    ((v.startsWith('"') && v.endsWith('"')) ||
+      (v.startsWith("'") && v.endsWith("'")))
+  );
 }
 
 export function readLiveKitEnvFromProcess(
@@ -44,6 +83,19 @@ export function readLiveKitEnvFromProcess(
     apiKey: trimOrUndefined(env.LIVEKIT_API_KEY),
     apiSecret: trimOrUndefined(env.LIVEKIT_API_SECRET),
     publicUrl: trimOrUndefined(env.NEXT_PUBLIC_LIVEKIT_URL),
+  };
+}
+
+/**
+ * Read LiveKit env plus paste-diagnostics that need the raw secret string
+ * (wrapping quotes) before sanitization.
+ */
+export function readLiveKitEnvWithMeta(
+  env: Record<string, string | undefined> = process.env,
+): { livekit: LiveKitEnv; apiSecretHadWrappingQuotes: boolean } {
+  return {
+    livekit: readLiveKitEnvFromProcess(env),
+    apiSecretHadWrappingQuotes: hasWrappingQuotes(env.LIVEKIT_API_SECRET),
   };
 }
 
@@ -70,7 +122,10 @@ export function isLiveKitServerConfigured(env: LiveKitEnv): boolean {
 }
 
 /** Safe diagnosis for status APIs — never includes secret values. */
-export function diagnoseLiveKitConfig(env: LiveKitEnv): LiveKitConfigDiagnosis {
+export function diagnoseLiveKitConfig(
+  env: LiveKitEnv,
+  options: { apiSecretHadWrappingQuotes?: boolean } = {},
+): LiveKitConfigDiagnosis {
   const missing: string[] = [];
   if (!env.url && !env.publicUrl) missing.push("LIVEKIT_URL");
   if (!env.apiKey) missing.push("LIVEKIT_API_KEY");
@@ -111,6 +166,9 @@ export function diagnoseLiveKitConfig(env: LiveKitEnv): LiveKitConfigDiagnosis {
     publicUrlHost: explicitPublicHost || connectHost,
     urlHostsMatch,
     apiKeyPrefix: env.apiKey ? env.apiKey.slice(0, 8) : null,
+    apiKeyLen: env.apiKey ? env.apiKey.length : null,
+    apiSecretLen: env.apiSecret ? env.apiSecret.length : null,
+    apiSecretHadWrappingQuotes: Boolean(options.apiSecretHadWrappingQuotes),
   };
 }
 

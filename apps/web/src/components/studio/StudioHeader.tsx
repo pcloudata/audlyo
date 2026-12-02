@@ -59,7 +59,7 @@ export function StudioHeader() {
             className="hidden items-center gap-1.5 rounded-xl border border-[#232936] bg-[#141820] px-2.5 py-1.5 font-mono text-[10px] text-slate-500 sm:flex"
             title={
               livekitMode === "misconfig"
-                ? "LiveKit env incomplete or URL/key project mismatch — check Vercel LIVEKIT_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET (same Cloud project)"
+                ? "LiveKit env incomplete, URL/key mismatch, or API secret does not match key — re-copy key+secret from the same Cloud project (no quotes) and redeploy"
                 : "Integration mode (mock until keys are set)"
             }
           >

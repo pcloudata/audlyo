@@ -2,28 +2,35 @@ import { NextResponse } from "next/server";
 import {
   diagnoseLiveKitConfig,
   probeLiveKitCredentials,
-  readLiveKitEnvFromProcess,
+  readLiveKitEnvWithMeta,
 } from "@audlyo/livekit";
 
 export const runtime = "nodejs";
 
 /**
  * Safe status probe — never returns secrets.
- * When server credentials are present, probes RoomService so a
- * URL/key/secret project mismatch surfaces as mode=misconfig.
+ * When server credentials are present, mints a short-lived join JWT and
+ * hits LiveKit Cloud `/rtc/validate` (same check as client join), then
+ * RoomService listRooms. Surfaces secret mismatch as mode=misconfig.
  */
 export async function GET() {
-  const env = readLiveKitEnvFromProcess();
-  const diagnosis = diagnoseLiveKitConfig(env);
+  const { livekit: env, apiSecretHadWrappingQuotes } = readLiveKitEnvWithMeta();
+  const diagnosis = diagnoseLiveKitConfig(env, { apiSecretHadWrappingQuotes });
 
   let credentialsOk: boolean | null = null;
   let credentialsReason: string | null = null;
+  let credentialsCode: string | null = null;
+  let credentialsHttpStatus: number | null = null;
+  let roomServiceOk: boolean | null = null;
   let mode = diagnosis.mode;
 
   if (diagnosis.configured && diagnosis.mode === "livekit") {
     const probe = await probeLiveKitCredentials(env);
     credentialsOk = probe.ok;
     credentialsReason = probe.reason;
+    credentialsCode = probe.code;
+    credentialsHttpStatus = probe.httpStatus;
+    roomServiceOk = probe.roomServiceOk;
     if (probe.ok === false) {
       mode = "misconfig";
     }
@@ -37,7 +44,13 @@ export async function GET() {
     publicUrlHost: diagnosis.publicUrlHost,
     urlHostsMatch: diagnosis.urlHostsMatch,
     apiKeyPrefix: diagnosis.apiKeyPrefix,
+    apiKeyLen: diagnosis.apiKeyLen,
+    apiSecretLen: diagnosis.apiSecretLen,
+    apiSecretHadWrappingQuotes: diagnosis.apiSecretHadWrappingQuotes,
     credentialsOk,
+    credentialsCode,
     credentialsReason,
+    credentialsHttpStatus,
+    roomServiceOk,
   });
 }

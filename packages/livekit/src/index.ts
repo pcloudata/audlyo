@@ -7,11 +7,14 @@ export {
 } from "./client";
 export {
   diagnoseLiveKitConfig,
+  hasWrappingQuotes,
   isLiveKitServerConfigured,
   liveKitHttpHost,
   liveKitUrlHost,
   liveKitWsUrl,
   readLiveKitEnvFromProcess,
+  readLiveKitEnvWithMeta,
+  sanitizeEnvValue,
   type LiveKitConfigDiagnosis,
   type LiveKitEnv,
   type LiveKitMode,
@@ -31,5 +34,6 @@ export {
 } from "./room-service";
 export {
   probeLiveKitCredentials,
+  type LiveKitCredentialsCode,
   type LiveKitCredentialsProbe,
 } from "./verify";
