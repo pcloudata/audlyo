@@ -1,6 +1,7 @@
 "use client";
 
 import { useStudio } from "@/lib/studio-store";
+import { HostSignIn } from "./HostSignIn";
 import { GlobeIcon, PlusIcon, RadioIcon } from "./Icons";
 
 export function StudioHeader() {
@@ -73,6 +74,8 @@ export function StudioHeader() {
             <span className="text-slate-700">·</span>
             <span>SB:{supabaseMode}</span>
           </div>
+
+          <HostSignIn />
 
           <button
             type="button"

@@ -31,6 +31,9 @@ export function Discovery() {
     discoveryFromSupabase,
     remindBusyId,
     remindEmail,
+    hostSession,
+    approvePendingSession,
+    showToast,
   } = useStudio();
 
   const filteredUpcoming = upcoming.filter((item) => {
@@ -296,6 +299,24 @@ export function Discovery() {
 
               <div className="flex shrink-0 flex-col items-end gap-1 self-end lg:self-center">
                 <div className="flex items-center gap-2">
+                  {item.status === "pending_review" && hostSession?.canHost ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void approvePendingSession(item.id, false).catch(
+                          (err: unknown) =>
+                            showToast(
+                              err instanceof Error
+                                ? err.message
+                                : "Approve failed",
+                            ),
+                        );
+                      }}
+                      className="cursor-pointer rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3 py-2 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/25"
+                    >
+                      Approve
+                    </button>
+                  ) : null}
                   <button
                     type="button"
                     disabled={remindBusyId === item.id}

@@ -112,8 +112,12 @@ export function HostModerationPanel({ room }: { room: LiveRoom }) {
 }
 
 export function HostDemoPill() {
-  const { hostDemoMode, toggleHostDemo, getActiveRoom } = useStudio();
+  const { hostDemoMode, toggleHostDemo, getActiveRoom, hostSession } =
+    useStudio();
   const pendingCount = getActiveRoom()?.pendingRequests.length ?? 0;
+
+  // Listeners stay account-light — only signed-in hosts see the control pill.
+  if (!hostSession?.canHost) return null;
 
   return (
     <div className="fixed bottom-4 right-4 z-40 flex items-center gap-2">
@@ -129,7 +133,7 @@ export function HostDemoPill() {
         <ShieldCheckIcon
           className={`h-3.5 w-3.5 ${hostDemoMode ? "text-white" : "text-orange-400"}`}
         />
-        <span>Demo: Host Controls {hostDemoMode ? "ON" : "OFF"}</span>
+        <span>Host Controls {hostDemoMode ? "ON" : "OFF"}</span>
         {pendingCount > 0 ? (
           <span className="rounded-full bg-orange-500 px-1.5 font-mono text-[10px] text-white">
             {pendingCount}

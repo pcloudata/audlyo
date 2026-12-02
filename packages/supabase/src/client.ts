@@ -24,6 +24,23 @@ export interface AuthSession {
   role: "host" | "speaker" | "listener" | "core_host";
 }
 
+/** Row from public.hosts (magic-link gated Studio / core-host APIs). */
+export interface HostProfile {
+  id: string;
+  email: string;
+  displayName: string;
+  role: "host" | "core_host" | "speaker";
+  title: string;
+  authUserId: string | null;
+}
+
+export interface MagicLinkResult {
+  sent: boolean;
+  mock: boolean;
+  /** Present when Auth OTP failed after keys were configured */
+  error?: string;
+}
+
 export interface SupabaseClient {
   readonly mode: "mock" | "supabase";
   isConfigured(): boolean;
@@ -42,8 +59,23 @@ export interface SupabaseClient {
     sessionId: string,
     email?: string,
   ): Promise<{ reminded: boolean }>;
-  /** Host magic-link — uses Auth OTP when configured */
-  requestHostMagicLink(email: string): Promise<{ sent: boolean; mock: boolean }>;
+  /**
+   * Host magic-link — Auth OTP when configured; honest mock when unset.
+   * `emailRedirectTo` should be the app `/auth/callback` origin allow-listed in Supabase Auth.
+   */
+  requestHostMagicLink(
+    email: string,
+    opts?: { emailRedirectTo?: string },
+  ): Promise<MagicLinkResult>;
+  /** Lookup host by email (case-insensitive). */
+  findHostByEmail(email: string): Promise<HostProfile | null>;
+  /** Lookup host by auth.users id. */
+  findHostByAuthUserId(authUserId: string): Promise<HostProfile | null>;
+  /** Attach auth.users id to an existing hosts row (best-effort). */
+  linkHostAuthUser(
+    hostId: string,
+    authUserId: string,
+  ): Promise<HostProfile | null>;
 }
 
 /**
@@ -193,8 +225,43 @@ export class MockSupabaseClient implements SupabaseClient {
 
   async requestHostMagicLink(
     _email: string,
-  ): Promise<{ sent: boolean; mock: boolean }> {
+    _opts?: { emailRedirectTo?: string },
+  ): Promise<MagicLinkResult> {
     return { sent: true, mock: true };
+  }
+
+  async findHostByEmail(email: string): Promise<HostProfile | null> {
+    const trimmed = email.trim().toLowerCase();
+    if (!trimmed) return null;
+    // Mock: any email can act as core_host for local smoke of gated APIs.
+    return {
+      id: `mock-host-${trimmed}`,
+      email: trimmed,
+      displayName: trimmed.split("@")[0] || "Mock Host",
+      role: "core_host",
+      title: "Core Session Host",
+      authUserId: null,
+    };
+  }
+
+  async findHostByAuthUserId(_authUserId: string): Promise<HostProfile | null> {
+    return null;
+  }
+
+  async linkHostAuthUser(
+    hostId: string,
+    authUserId: string,
+  ): Promise<HostProfile | null> {
+    if (!hostId.startsWith("mock-host-")) return null;
+    const email = hostId.slice("mock-host-".length);
+    return {
+      id: hostId,
+      email,
+      displayName: email.split("@")[0] || "Mock Host",
+      role: "core_host",
+      title: "Core Session Host",
+      authUserId,
+    };
   }
 
   /** Test helper — seed/replace upcoming list */
@@ -421,11 +488,12 @@ export class SupabaseCloudClient implements SupabaseClient {
 
   /**
    * Magic-link for hosts/speakers via Supabase Auth OTP.
-   * Stubbed: returns mock when Auth env incomplete; never invents secrets.
+   * Returns mock when Auth env incomplete; never invents secrets.
    */
   async requestHostMagicLink(
     email: string,
-  ): Promise<{ sent: boolean; mock: boolean }> {
+    opts?: { emailRedirectTo?: string },
+  ): Promise<MagicLinkResult> {
     const trimmed = email.trim();
     if (!trimmed) throw new Error("email is required");
     if (!isSupabaseConfigured(this.env)) {
@@ -436,13 +504,83 @@ export class SupabaseCloudClient implements SupabaseClient {
       email: trimmed,
       options: {
         shouldCreateUser: true,
+        emailRedirectTo: opts?.emailRedirectTo,
       },
     });
     if (error) {
-      // Soft-fail: keep hook callable before Auth email templates are configured
-      return { sent: false, mock: false };
+      return { sent: false, mock: false, error: error.message };
     }
     return { sent: true, mock: false };
+  }
+
+  private mapHostRow(row: {
+    id: string;
+    email: string;
+    display_name: string;
+    role: string;
+    title: string;
+    auth_user_id: string | null;
+  }): HostProfile {
+    const role =
+      row.role === "core_host" || row.role === "speaker" ? row.role : "host";
+    return {
+      id: row.id,
+      email: row.email,
+      displayName: row.display_name,
+      role,
+      title: row.title,
+      authUserId: row.auth_user_id,
+    };
+  }
+
+  async findHostByEmail(email: string): Promise<HostProfile | null> {
+    const trimmed = email.trim().toLowerCase();
+    if (!trimmed) return null;
+    const { data, error } = await this.db()
+      .from("hosts")
+      .select("id, email, display_name, role, title, auth_user_id")
+      .ilike("email", trimmed)
+      .maybeSingle();
+    if (error) throw new Error(`findHostByEmail failed: ${error.message}`);
+    if (!data) return null;
+    return this.mapHostRow(data);
+  }
+
+  async findHostByAuthUserId(authUserId: string): Promise<HostProfile | null> {
+    if (!authUserId) return null;
+    const { data, error } = await this.db()
+      .from("hosts")
+      .select("id, email, display_name, role, title, auth_user_id")
+      .eq("auth_user_id", authUserId)
+      .maybeSingle();
+    if (error) throw new Error(`findHostByAuthUserId failed: ${error.message}`);
+    if (!data) return null;
+    return this.mapHostRow(data);
+  }
+
+  async linkHostAuthUser(
+    hostId: string,
+    authUserId: string,
+  ): Promise<HostProfile | null> {
+    if (!hostId || !authUserId) return null;
+    if (!isSupabaseAdminConfigured(this.env) && !isSupabaseConfigured(this.env)) {
+      return null;
+    }
+    const client = isSupabaseAdminConfigured(this.env)
+      ? adminClient(this.env)
+      : anonClient(this.env);
+    const { data, error } = await client
+      .from("hosts")
+      .update({ auth_user_id: authUserId })
+      .eq("id", hostId)
+      .select("id, email, display_name, role, title, auth_user_id")
+      .maybeSingle();
+    if (error) {
+      // Best-effort — RLS may block anon updates; service role preferred
+      return null;
+    }
+    if (!data) return null;
+    return this.mapHostRow(data);
   }
 }
 

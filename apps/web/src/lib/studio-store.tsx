@@ -32,12 +32,17 @@ import {
   writeRemindEmail,
 } from "./remind-storage";
 import {
+  approveSessionApi,
   clearReminderApi,
   createCoreHostSessionApi,
   fetchDiscoverySessions,
+  fetchHostSession,
   fetchSupabaseStatus,
   proposeSessionApi,
+  requestHostMagicLinkApi,
   setReminderApi,
+  signOutHostApi,
+  type HostSessionPayload,
 } from "./sessions-api";
 import { cloneRooms, getInitials } from "./utils";
 
@@ -78,6 +83,9 @@ interface StudioState {
   /** Session waiting on email prompt before set-reminder. */
   pendingRemindSessionId: string | null;
   remindBusyId: string | null;
+  /** Magic-link host session (null when signed out). */
+  hostSession: HostSessionPayload | null;
+  hostAuthLoading: boolean;
 }
 
 interface StudioActions {
@@ -117,6 +125,13 @@ interface StudioActions {
   submitCoreHostSession: (
     input: CoreHostCreateSessionInput,
   ) => Promise<void>;
+  approvePendingSession: (
+    sessionId: string,
+    asLive?: boolean,
+  ) => Promise<void>;
+  requestHostMagicLink: (email: string) => Promise<void>;
+  refreshHostSession: () => Promise<void>;
+  signOutHost: () => Promise<void>;
   refreshDiscovery: () => Promise<void>;
   showToast: (msg: string) => void;
   getActiveRoom: () => LiveRoom | null;
@@ -177,6 +192,10 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   const [remindBusyId, setRemindBusyId] = useState<string | null>(null);
   const remindEmailRef = useRef(remindEmail);
   remindEmailRef.current = remindEmail;
+  const [hostSession, setHostSession] = useState<HostSessionPayload | null>(
+    null,
+  );
+  const [hostAuthLoading, setHostAuthLoading] = useState(true);
   const [subView, setSubView] = useState<SubView>("discovery");
   const [activeRoomId, setActiveRoomId] = useState("room-scaling-2026");
   const [categoryFilter, setCategoryFilter] = useState("All");
@@ -284,6 +303,22 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     }
   }, [applyDiscovery, seedMockFillers]);
 
+  const refreshHostSession = useCallback(async () => {
+    setHostAuthLoading(true);
+    try {
+      const { authenticated, session } = await fetchHostSession();
+      setHostSession(authenticated ? session : null);
+      if (!authenticated || !session?.canHost) {
+        setHostDemoMode(false);
+      }
+    } catch {
+      setHostSession(null);
+      setHostDemoMode(false);
+    } finally {
+      setHostAuthLoading(false);
+    }
+  }, []);
+
   // Probe LiveKit + Supabase modes (never exposes secrets)
   useEffect(() => {
     void fetch("/api/livekit/status")
@@ -304,13 +339,30 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       .catch(() => setSupabaseMode("mock"));
 
     void refreshDiscovery();
-  }, [refreshDiscovery]);
+    void refreshHostSession();
+  }, [refreshDiscovery, refreshHostSession]);
 
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
     if (toastTimer.current) clearTimeout(toastTimer.current);
     toastTimer.current = setTimeout(() => setToastMessage(null), 3600);
   }, []);
+
+  // Surface Auth callback query params once after redirect
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const authError = params.get("authError");
+    const authMock = params.get("authMock");
+    if (!authError && !authMock) return;
+    if (authError) showToast(authError);
+    else if (authMock) showToast("Mock host session ready (Supabase unset).");
+    params.delete("authError");
+    params.delete("authMock");
+    const next = `${window.location.pathname}${params.toString() ? `?${params}` : ""}${window.location.hash}`;
+    window.history.replaceState({}, "", next);
+    void refreshHostSession();
+  }, [refreshHostSession, showToast]);
 
   const getActiveRoom = useCallback((): LiveRoom | null => {
     return rooms.find((r) => r.id === activeRoomId) || rooms[0] || null;
@@ -521,6 +573,8 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     remindEmail,
     pendingRemindSessionId,
     remindBusyId,
+    hostSession,
+    hostAuthLoading,
     toggleTimezone: () =>
       setTimezoneMode((m) => (m === "LOCAL" ? "UTC" : "LOCAL")),
     setCategoryFilter,
@@ -587,14 +641,20 @@ export function StudioProvider({ children }: { children: ReactNode }) {
           }),
         );
         showToast(
-          'Hand raised! Toggle "Demo: Host Controls" to approve yourself onto Stage.',
+          "Hand raised! A signed-in host can open Host Controls to approve your mic.",
         );
       } else {
         showToast(`Speaker application submitted for "${speakTargetTitle}".`);
       }
       setShowSpeakDrawer(false);
     },
-    toggleHostDemo: () => setHostDemoMode((v) => !v),
+    toggleHostDemo: () => {
+      if (!hostSession?.canHost) {
+        showToast("Sign in with a host magic-link to open Host Controls.");
+        return;
+      }
+      setHostDemoMode((v) => !v);
+    },
     approveRequest: (roomId, reqId) => {
       setRooms((prev) =>
         prev.map((room) => {
@@ -871,7 +931,17 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       if (!input.title.trim() || !input.hostName.trim() || !input.startsAt) {
         return;
       }
-      const session = await createCoreHostSessionApi(input);
+      if (!hostSession?.canHost) {
+        throw new Error(
+          "Sign in with a host magic-link before creating a core-host session",
+        );
+      }
+      const session = await createCoreHostSessionApi({
+        ...input,
+        hostEmail: input.hostEmail || hostSession.email,
+        hostId: input.hostId || hostSession.host?.id,
+        hostName: input.hostName || hostSession.host?.displayName || hostSession.email,
+      });
       if (session.status === "live") {
         setRooms((prev) => {
           const next = [
@@ -898,6 +968,65 @@ export function StudioProvider({ children }: { children: ReactNode }) {
           ? `Live room "${session.title}" is on the Active Broadcast feed.`
           : `Session "${session.title}" published to the Upcoming Schedule.`,
       );
+    },
+    approvePendingSession: async (sessionId, asLive = false) => {
+      if (!hostSession?.canHost) {
+        throw new Error(
+          "Sign in with a host magic-link before approving sessions",
+        );
+      }
+      const session = await approveSessionApi({
+        sessionId,
+        asLive,
+        approvedByHostId: hostSession.host?.id,
+      });
+      if (session.status === "live") {
+        setUpcoming((prev) => prev.filter((u) => u.id !== session.id));
+        setRooms((prev) => {
+          const next = [
+            upcomingSessionToLiveRoom(session, 0),
+            ...prev.filter((r) => r.id !== session.id),
+          ];
+          roomsRef.current = next;
+          return next;
+        });
+      } else {
+        setUpcoming((prev) =>
+          prev.map((u) => (u.id === session.id ? session : u)),
+        );
+      }
+      if (supabaseMode === "supabase" || discoveryFromSupabase) {
+        await refreshDiscovery();
+      }
+      showToast(
+        asLive
+          ? `Approved "${session.title}" as live.`
+          : `Approved "${session.title}" onto the Upcoming Schedule.`,
+      );
+    },
+    requestHostMagicLink: async (email) => {
+      const result = await requestHostMagicLinkApi(email);
+      if (result.mock && result.sessionEstablished) {
+        await refreshHostSession();
+        showToast(
+          `Mock host signed in as ${email} (Supabase Auth unset — no email sent).`,
+        );
+        return;
+      }
+      if (result.sent) {
+        showToast(
+          `Magic link sent to ${email}. Open it to finish host sign-in.`,
+        );
+        return;
+      }
+      throw new Error("Magic link was not sent");
+    },
+    refreshHostSession,
+    signOutHost: async () => {
+      await signOutHostApi();
+      setHostSession(null);
+      setHostDemoMode(false);
+      showToast("Host signed out.");
     },
     refreshDiscovery,
     showToast,

@@ -26,3 +26,30 @@ export function isSupabaseConfigured(env: SupabaseEnv): boolean {
 export function isSupabaseAdminConfigured(env: SupabaseEnv): boolean {
   return Boolean(env.url && env.serviceRoleKey);
 }
+
+/**
+ * Canonical public app origin for Auth emailRedirectTo / Site URL.
+ * Prefer NEXT_PUBLIC_APP_URL, then SITE_URL. No trailing slash.
+ * Never invent a production host — callers may fall back to request origin.
+ */
+export function readAppUrlFromProcess(
+  env: Record<string, string | undefined> = process.env,
+): string | undefined {
+  const raw = (env.NEXT_PUBLIC_APP_URL || env.SITE_URL || "").trim();
+  if (!raw) return undefined;
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== "http:" && u.protocol !== "https:") return undefined;
+    return u.origin;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Auth callback path (must be listed in Supabase Auth redirect allow-list). */
+export const AUTH_CALLBACK_PATH = "/auth/callback";
+
+export function authCallbackUrl(appOrigin: string): string {
+  const origin = appOrigin.replace(/\/$/, "");
+  return `${origin}${AUTH_CALLBACK_PATH}`;
+}
