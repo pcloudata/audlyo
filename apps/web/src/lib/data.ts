@@ -1,5 +1,11 @@
 import type { LiveRoom, UpcomingSession } from "@audlyo/shared";
 
+/**
+ * Local mock / SB:mock seed rooms only.
+ * `listenersCount` values are demo filler for offline demos — UI must label them
+ * as demo when discovery is not from Supabase. Soft-launch Supabase mode uses
+ * real/empty counts from the API (see session-map → listenersCount: 0).
+ */
 export const INITIAL_LIVE_ROOMS: LiveRoom[] = [
   {
     id: "room-scaling-2026",

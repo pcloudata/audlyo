@@ -14,6 +14,7 @@ export function StudioHeader() {
     backToSchedule,
     livekitMode,
     supabaseMode,
+    discoveryFromSupabase,
   } = useStudio();
 
   return (
@@ -49,8 +50,19 @@ export function StudioHeader() {
               {rooms.length} Rooms Live
             </span>
             <span className="text-slate-600">•</span>
-            <span className="text-slate-300">
-              {getTotalListeners().toLocaleString()} Listening Worldwide
+            <span
+              className={
+                discoveryFromSupabase ? "text-slate-300" : "text-amber-300"
+              }
+              title={
+                discoveryFromSupabase
+                  ? "Sum of live room listener counts"
+                  : "Demo filler totals for local SB:mock — not production listeners"
+              }
+            >
+              {discoveryFromSupabase
+                ? `${getTotalListeners().toLocaleString()} Listening`
+                : `${getTotalListeners().toLocaleString()} demo listeners`}
             </span>
           </div>
         </div>
