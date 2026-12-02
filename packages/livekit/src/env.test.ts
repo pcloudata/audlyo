@@ -2,10 +2,32 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   diagnoseLiveKitConfig,
+  hasWrappingQuotes,
   isLiveKitServerConfigured,
   liveKitWsUrl,
   readLiveKitEnvFromProcess,
+  readLiveKitEnvWithMeta,
+  sanitizeEnvValue,
 } from "./env.ts";
+
+describe("sanitizeEnvValue", () => {
+  it("trims whitespace and drops blank values", () => {
+    assert.equal(sanitizeEnvValue("  wss://a.livekit.cloud  "), "wss://a.livekit.cloud");
+    assert.equal(sanitizeEnvValue("   "), undefined);
+    assert.equal(sanitizeEnvValue(undefined), undefined);
+  });
+
+  it("strips matching wrapping quotes from .env / Vercel pastes", () => {
+    assert.equal(sanitizeEnvValue('"APIabc"'), "APIabc");
+    assert.equal(sanitizeEnvValue("'secret-value'"), "secret-value");
+    assert.equal(sanitizeEnvValue('  "secret"  '), "secret");
+  });
+
+  it("strips BOM / CR / zero-width characters", () => {
+    assert.equal(sanitizeEnvValue("\uFEFFAPIabc\r"), "APIabc");
+    assert.equal(sanitizeEnvValue("API\u200Bkey"), "APIkey");
+  });
+});
 
 describe("readLiveKitEnvFromProcess", () => {
   it("trims whitespace and drops blank values", () => {
@@ -19,6 +41,19 @@ describe("readLiveKitEnvFromProcess", () => {
     assert.equal(env.apiKey, "APIabc");
     assert.equal(env.apiSecret, undefined);
     assert.equal(env.publicUrl, undefined);
+  });
+
+  it("strips wrapping quotes and reports them via readLiveKitEnvWithMeta", () => {
+    const { livekit, apiSecretHadWrappingQuotes } = readLiveKitEnvWithMeta({
+      LIVEKIT_URL: "wss://a.livekit.cloud",
+      LIVEKIT_API_KEY: '"APIabc"',
+      LIVEKIT_API_SECRET: "'supersecret'",
+    });
+    assert.equal(livekit.apiKey, "APIabc");
+    assert.equal(livekit.apiSecret, "supersecret");
+    assert.equal(apiSecretHadWrappingQuotes, true);
+    assert.equal(hasWrappingQuotes('"x"'), true);
+    assert.equal(hasWrappingQuotes("x"), false);
   });
 });
 
@@ -46,6 +81,8 @@ describe("diagnoseLiveKitConfig", () => {
     const d = diagnoseLiveKitConfig({});
     assert.equal(d.mode, "mock");
     assert.equal(d.configured, false);
+    assert.equal(d.apiKeyLen, null);
+    assert.equal(d.apiSecretLen, null);
   });
 
   it("returns misconfig when only public URL is set", () => {
@@ -71,17 +108,23 @@ describe("diagnoseLiveKitConfig", () => {
     assert.equal(d.publicUrlHost, "project-b.livekit.cloud");
   });
 
-  it("returns livekit when server URL + keys align", () => {
-    const d = diagnoseLiveKitConfig({
-      url: "wss://project-a.livekit.cloud",
-      publicUrl: "wss://project-a.livekit.cloud",
-      apiKey: "APIabcdef",
-      apiSecret: "secret",
-    });
+  it("returns livekit when server URL + keys align and reports lengths", () => {
+    const d = diagnoseLiveKitConfig(
+      {
+        url: "wss://project-a.livekit.cloud",
+        publicUrl: "wss://project-a.livekit.cloud",
+        apiKey: "APIabcdef",
+        apiSecret: "secret-value-here",
+      },
+      { apiSecretHadWrappingQuotes: true },
+    );
     assert.equal(d.mode, "livekit");
     assert.equal(d.configured, true);
     assert.equal(d.urlHostsMatch, true);
     assert.equal(d.apiKeyPrefix, "APIabcde");
+    assert.equal(d.apiKeyLen, 9);
+    assert.equal(d.apiSecretLen, 17);
+    assert.equal(d.apiSecretHadWrappingQuotes, true);
   });
 });
 
