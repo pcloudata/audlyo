@@ -21,7 +21,6 @@ export function LiveRoom() {
     getActiveRoom,
     getUserRole,
     backToSchedule,
-    showToast,
     audioMuted,
     toggleAudioMute,
     userName,
@@ -36,6 +35,7 @@ export function LiveRoom() {
     livekitCanPublish,
     livekitParticipants,
     livekitParticipantCount,
+    shareRoom,
   } = useStudio();
 
   const room = getActiveRoom();
@@ -106,8 +106,9 @@ export function LiveRoom() {
           </span>
           <button
             type="button"
-            onClick={() => showToast("Room invite link copied to clipboard!")}
+            onClick={() => void shareRoom(room.id)}
             className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#232936] bg-[#141820] px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
+            title="Copy or share a link to this room"
           >
             <ShareIcon className="h-3.5 w-3.5" />
             <span>Share</span>

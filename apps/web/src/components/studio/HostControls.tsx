@@ -22,7 +22,7 @@ export function HostModerationPanel({ room }: { room: LiveRoom }) {
             Host Console Active
           </span>
           <span className="text-xs font-semibold">
-            LiveKit Room Moderation & Mic Permissions
+            Host moderation (raise-hand queue & stage mute)
           </span>
         </div>
         <span className="font-mono text-[11px] opacity-75">

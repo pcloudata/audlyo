@@ -20,6 +20,11 @@ import type {
 } from "@audlyo/shared";
 import { INITIAL_LIVE_ROOMS, INITIAL_UPCOMING } from "./data";
 import {
+  buildRoomShareUrl,
+  readRoomQueryParam,
+  shareOrCopyUrl,
+} from "./share";
+import {
   connectLiveKitRoom,
   grantPublishViaApi,
   type LiveKitAudienceMember,
@@ -137,6 +142,7 @@ interface StudioActions {
   refreshHostSession: () => Promise<void>;
   signOutHost: () => Promise<void>;
   refreshDiscovery: () => Promise<void>;
+  shareRoom: (roomId: string) => Promise<void>;
   showToast: (msg: string) => void;
   getActiveRoom: () => LiveRoom | null;
   getUserRole: (roomId: string) => UserRole;
@@ -245,8 +251,21 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     ((enabled: boolean) => Promise<void>) | null
   >(null);
   const livekitIdentityByRoom = useRef<Record<string, string>>({});
+  const roomDeepLinkHandledRef = useRef(false);
   roomsRef.current = rooms;
   captionsRef.current = liveCaptionByRoom;
+
+  const pickActiveRoomId = useCallback((candidates: LiveRoom[], prev: string) => {
+    const wanted = readRoomQueryParam();
+    if (wanted) {
+      const fromQuery = candidates.find(
+        (r) => r.id === wanted || r.slug === wanted,
+      );
+      if (fromQuery) return fromQuery.id;
+    }
+    if (prev && candidates.some((r) => r.id === prev)) return prev;
+    return candidates[0]?.id || "";
+  }, []);
 
   const applyDiscovery = useCallback(
     (mode: "mock" | "supabase", upcomingRows: UpcomingSession[], liveRows: UpcomingSession[]) => {
@@ -272,9 +291,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
           setSubView("discovery");
           setActiveRoomId("");
         } else {
-          setActiveRoomId((prev) =>
-            nextRooms.some((r) => r.id === prev) ? prev : nextRooms[0].id,
-          );
+          setActiveRoomId((prev) => pickActiveRoomId(nextRooms, prev));
         }
         return;
       }
@@ -285,11 +302,9 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       const base =
         upcomingRows.length ? withLocalRemind : mergeRemindedFlags(cloneRooms(INITIAL_UPCOMING));
       setUpcoming(base);
-      setActiveRoomId((prev) =>
-        seedRooms.some((r) => r.id === prev) ? prev : seedRooms[0]?.id || "",
-      );
+      setActiveRoomId((prev) => pickActiveRoomId(seedRooms, prev));
     },
-    [],
+    [pickActiveRoomId],
   );
 
   const seedMockFillers = useCallback(() => {
@@ -298,8 +313,8 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     setRooms(seedRooms);
     roomsRef.current = seedRooms;
     setUpcoming(mergeRemindedFlags(cloneRooms(INITIAL_UPCOMING)));
-    setActiveRoomId(seedRooms[0]?.id || "");
-  }, []);
+    setActiveRoomId((prev) => pickActiveRoomId(seedRooms, prev));
+  }, [pickActiveRoomId]);
 
   const refreshDiscovery = useCallback(async () => {
     try {
@@ -371,6 +386,28 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     window.history.replaceState({}, "", next);
     void refreshHostSession();
   }, [refreshHostSession, showToast]);
+
+  // Honor ?room= share links once discovery has rooms: select room + open join gate.
+  useEffect(() => {
+    if (roomDeepLinkHandledRef.current) return;
+    if (rooms.length === 0) return;
+    const wanted = readRoomQueryParam();
+    if (!wanted) {
+      roomDeepLinkHandledRef.current = true;
+      return;
+    }
+    const match = rooms.find((r) => r.id === wanted || r.slug === wanted);
+    if (!match) {
+      // Discovery finished without this room (e.g. empty Supabase calendar).
+      roomDeepLinkHandledRef.current = true;
+      return;
+    }
+    roomDeepLinkHandledRef.current = true;
+    setActiveRoomId(match.id);
+    if (!userName) {
+      setPendingJoinRoomId(match.id);
+    }
+  }, [rooms, userName]);
 
   const getActiveRoom = useCallback((): LiveRoom | null => {
     return rooms.find((r) => r.id === activeRoomId) || rooms[0] || null;
@@ -840,6 +877,35 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         showToast("Unable to copy transcript.");
       }
     },
+    shareRoom: async (roomId) => {
+      const room = rooms.find((r) => r.id === roomId) || getActiveRoom();
+      if (!room) {
+        showToast("No room link yet — pick a live room first.");
+        return;
+      }
+      const url = buildRoomShareUrl(room);
+      if (!url) {
+        showToast("No share link available yet.");
+        return;
+      }
+      try {
+        const result = await shareOrCopyUrl(url, room.title);
+        showToast(
+          result === "shared"
+            ? "Room link shared."
+            : "Room link copied to clipboard.",
+        );
+      } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") {
+          return;
+        }
+        showToast(
+          err instanceof Error
+            ? err.message
+            : "Unable to share or copy the room link.",
+        );
+      }
+    },
     submitUserSpokenLine: (roomId, text) => {
       const trimmed = text.trim();
       if (!trimmed) return;
@@ -865,7 +931,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
           };
         }),
       );
-      showToast("Spoken commentary transcribed live to the room!");
+      showToast("Commentary line posted to the room (not mic STT).");
     },
     toggleRemind: async (upId) => {
       const item = upcoming.find((u) => u.id === upId);

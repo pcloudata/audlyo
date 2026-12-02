@@ -63,7 +63,9 @@ export function Discovery() {
             </h2>
           </div>
           <span className="text-xs text-slate-400">
-            No account required to listen • Step-up verification to speak
+            {discoveryFromSupabase
+              ? "No account required to listen • Step-up verification to speak"
+              : "Demo seed rooms (SB:mock) — listener totals are not live"}
           </span>
         </div>
 
@@ -109,15 +111,32 @@ export function Discovery() {
                         {room.elapsedMin}m / {room.totalMin}m
                       </span>
                     </div>
-                    <span className="flex items-center gap-1.5 font-mono text-[11px] text-slate-400">
+                    <span
+                      className="flex items-center gap-1.5 font-mono text-[11px] text-slate-400"
+                      title={
+                        discoveryFromSupabase
+                          ? undefined
+                          : "Demo filler count for local SB:mock — not a live production total"
+                      }
+                    >
                       <Equalizer
                         colorClass="bg-orange-400"
                         active={room.listenersCount > 0}
                       />
-                      <span className="font-semibold text-slate-200">
+                      <span
+                        className={`font-semibold ${
+                          discoveryFromSupabase
+                            ? "text-slate-200"
+                            : "text-amber-300"
+                        }`}
+                      >
                         {room.listenersCount}
                       </span>{" "}
-                      {room.listenersCount === 1 ? "listener" : "listeners"}
+                      {discoveryFromSupabase
+                        ? room.listenersCount === 1
+                          ? "listener"
+                          : "listeners"
+                        : "demo listeners"}
                     </span>
                   </div>
 
