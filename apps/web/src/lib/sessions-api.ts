@@ -76,10 +76,12 @@ export async function createCoreHostSessionApi(
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(input),
+    credentials: "same-origin",
   });
   const data = (await res.json()) as {
     session?: UpcomingSession;
     error?: string;
+    code?: string;
   };
   if (!res.ok || !data.session) {
     throw new Error(data.error || "Core-host create failed");
@@ -97,10 +99,12 @@ export async function approveSessionApi(
       asLive: input.asLive,
       approvedByHostId: input.approvedByHostId,
     }),
+    credentials: "same-origin",
   });
   const data = (await res.json()) as {
     session?: UpcomingSession;
     error?: string;
+    code?: string;
   };
   if (!res.ok || !data.session) {
     throw new Error(data.error || "Approve failed");
@@ -184,17 +188,72 @@ export async function clearReminderApi(
 
 export async function requestHostMagicLinkApi(
   email: string,
-): Promise<{ sent: boolean; mock: boolean }> {
+): Promise<{
+  sent: boolean;
+  mock: boolean;
+  sessionEstablished?: boolean;
+  emailRedirectTo?: string;
+}> {
   const res = await fetch("/api/auth/magic-link", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ email }),
+    credentials: "same-origin",
   });
   const data = (await res.json()) as {
     sent?: boolean;
     mock?: boolean;
+    sessionEstablished?: boolean;
+    emailRedirectTo?: string;
     error?: string;
   };
   if (!res.ok) throw new Error(data.error || "Magic-link failed");
-  return { sent: Boolean(data.sent), mock: Boolean(data.mock) };
+  return {
+    sent: Boolean(data.sent),
+    mock: Boolean(data.mock),
+    sessionEstablished: Boolean(data.sessionEstablished),
+    emailRedirectTo: data.emailRedirectTo,
+  };
+}
+
+export type HostSessionPayload = {
+  mode: SessionsMode;
+  email: string;
+  userId: string | null;
+  canHost: boolean;
+  canCoreHost: boolean;
+  host: {
+    id: string;
+    email: string;
+    displayName: string;
+    role: "host" | "core_host" | "speaker";
+    title: string;
+  } | null;
+};
+
+export async function fetchHostSession(): Promise<{
+  authenticated: boolean;
+  session: HostSessionPayload | null;
+}> {
+  const res = await fetch("/api/auth/session", { credentials: "same-origin" });
+  if (!res.ok) return { authenticated: false, session: null };
+  const data = (await res.json()) as {
+    authenticated?: boolean;
+    session?: HostSessionPayload | null;
+  };
+  return {
+    authenticated: Boolean(data.authenticated),
+    session: data.session ?? null,
+  };
+}
+
+export async function signOutHostApi(): Promise<void> {
+  const res = await fetch("/api/auth/sign-out", {
+    method: "POST",
+    credentials: "same-origin",
+  });
+  if (!res.ok) {
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(data.error || "Sign-out failed");
+  }
 }

@@ -19,6 +19,9 @@ importers:
       '@audlyo/supabase':
         specifier: workspace:*
         version: link:../../packages/supabase
+      '@supabase/supabase-js':
+        specifier: ^2.84.0
+        version: 2.120.0
       livekit-client:
         specifier: ^2.26.0
         version: 2.26.0(@types/dom-mediacapture-record@1.0.22)

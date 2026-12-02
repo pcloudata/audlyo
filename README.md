@@ -79,18 +79,33 @@ Set these under **Project Settings → Environment Variables** for **Production*
 | `LIVEKIT_API_KEY` | For real audio | Server only |
 | `LIVEKIT_API_SECRET` | For real audio | Server only |
 | `NEXT_PUBLIC_LIVEKIT_URL` | For real audio | Same WebSocket URL for the browser |
-| `SUPABASE_URL` | For real calendar | Supabase project URL |
-| `SUPABASE_ANON_KEY` | For real calendar | Anon / publishable key |
+| `SUPABASE_URL` | For real calendar / Auth | Supabase project URL |
+| `SUPABASE_ANON_KEY` | For real calendar / Auth | Anon / publishable key |
 | `SUPABASE_SERVICE_ROLE_KEY` | For core-host create/approve | Server only |
 | `NEXT_PUBLIC_SUPABASE_URL` | Optional | Browser mirror of `SUPABASE_URL` |
 | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Optional | Browser mirror of `SUPABASE_ANON_KEY` |
 | `RESEND_API_KEY` | For Remind Me email | Resend API key (server only) |
 | `REMIND_FROM_EMAIL` | For Remind Me email | Verified from address (e.g. `Audlyo <reminders@yourdomain.com>`) |
-| `NEXT_PUBLIC_APP_URL` | Optional | Public site URL in confirmation emails |
+| `NEXT_PUBLIC_APP_URL` | For magic-link + Remind Me links | Canonical origin, e.g. `https://audlyo.vercel.app` (no trailing slash) |
+| `SITE_URL` | Optional alias | Server fallback if `NEXT_PUBLIC_APP_URL` is unset |
 
-After first deploy, add the Vercel URL to Supabase Auth redirect allow-list if you use magic-link.
+Unset LiveKit / Supabase keys → app still builds and serves in **mock** mode (UI soft launch without secrets). Mock magic-link signs in a host cookie immediately (no email).
 
-Unset LiveKit / Supabase keys → app still builds and serves in **mock** mode (UI soft launch without secrets).
+### Supabase Auth redirect allow-list (magic-link hosts)
+
+Product lock: **email magic-link only** (no Google / GitHub).
+
+In [Supabase Dashboard](https://supabase.com/dashboard) → **Authentication → URL Configuration**:
+
+| Setting | Value |
+|---|---|
+| Site URL | `https://audlyo.vercel.app` (or your custom domain) |
+| Redirect URLs | `https://audlyo.vercel.app/auth/callback` |
+| Redirect URLs (local) | `http://localhost:3000/auth/callback` |
+
+Also set `NEXT_PUBLIC_APP_URL` (and optionally `SITE_URL`) on Vercel to the same Site URL origin so `signInWithOtp` uses `emailRedirectTo=…/auth/callback`.
+
+Host powers require a row in `public.hosts` with role `host` or `core_host` (see seed migration). Auth alone without a hosts row does not unlock create / approve / Host Controls.
 
 ### Trigger deploy
 
@@ -123,17 +138,19 @@ When these are **unset**, the app stays in **mock** mode (UI works; no WebRTC). 
 
 `GET /api/livekit/status` probes join credentials via LiveKit Cloud `/rtc/validate` (same check as client join). `credentialsOk:false` with `credentialsCode:"secret_mismatch"` means the API key exists on the project URL but the **secret does not match** that key — re-copy key+secret as a pair from the dashboard, fix paste/quotes, redeploy. Safe fields `apiKeyLen` / `apiSecretLen` / `apiSecretHadWrappingQuotes` help confirm paste length without exposing secrets.
 
-### Supabase (session calendar)
+### Supabase (session calendar + host magic-link)
 
 | Variable | Purpose |
 |---|---|
 | `SUPABASE_URL` | Supabase project URL |
 | `SUPABASE_ANON_KEY` | Anon / publishable key (read, propose, remind, magic-link) |
-| `SUPABASE_SERVICE_ROLE_KEY` | Server-only — core-host create + approve |
+| `SUPABASE_SERVICE_ROLE_KEY` | Server-only — core-host create + approve against Postgres |
 | `NEXT_PUBLIC_SUPABASE_URL` | Optional browser mirror of `SUPABASE_URL` |
 | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Optional browser mirror of `SUPABASE_ANON_KEY` |
+| `NEXT_PUBLIC_APP_URL` | Canonical app origin for Auth `emailRedirectTo` + Remind Me links |
+| `SITE_URL` | Optional server alias for the same origin |
 
-Apply SQL under `packages/supabase/migrations/` in order (schema, optional core-host seed, Remind Me upsert UPDATE policy). When keys are **unset**, discovery falls back to the mock seed.
+Apply SQL under `packages/supabase/migrations/` in order (schema, optional core-host seed, Remind Me upsert UPDATE policy). When keys are **unset**, discovery falls back to the mock seed and magic-link uses an honest mock host session.
 
 ### Remind Me email (Resend transactional)
 
@@ -143,13 +160,13 @@ Product lock: Remind Me is email via Supabase Auth / transactional mail. **Persi
 |---|---|
 | `RESEND_API_KEY` | Server-only Resend API key |
 | `REMIND_FROM_EMAIL` | Verified sender (`Name <email@domain>`) |
-| `NEXT_PUBLIC_APP_URL` | Optional link target in the confirmation body (defaults to soft-launch host in copy) |
+| `NEXT_PUBLIC_APP_URL` | Link target in the confirmation body + Auth redirects (defaults to soft-launch host in copy) |
 
 Setup:
 
 1. Create a Resend account → API key → verify a sending domain (or use Resend’s onboarding sender while testing).
 2. Set `RESEND_API_KEY` + `REMIND_FROM_EMAIL` in `apps/web/.env.local` and on Vercel (Production + Preview). **Redeploy** after changing server env.
-3. Optional: set `NEXT_PUBLIC_APP_URL` to `https://audlyo.vercel.app` (or custom domain).
+3. Set `NEXT_PUBLIC_APP_URL` to `https://audlyo.vercel.app` (or custom domain) for Auth redirects and email links.
 4. Smoke: `GET /api/reminders/status` → `mailConfigured:true` / `mailMode:"resend"` when both keys are set; otherwise `mailMode:"unset"` (reminders still save; no pretend send).
 
 Pre-session cron reminders are deferred (confirmation-first). No secrets are invented or committed.
@@ -158,14 +175,17 @@ API surface:
 
 - `GET /api/supabase/status` — `{ mode, configured, adminConfigured }` (no secrets)
 - `GET /api/sessions` — discovery calendar (upcoming + pending_review); pass `?email=` for per-listener Reminded flags
-- `POST /api/sessions` — **core-host create** → `live` / `upcoming`
-- `POST /api/sessions/propose` — community propose → `pending_review`
-- `POST /api/sessions/:id/approve` — core-host approve → `upcoming` / `live`
+- `POST /api/sessions` — **core-host create** → `live` / `upcoming` (**requires host magic-link session**)
+- `POST /api/sessions/propose` — community propose → `pending_review` (account-light)
+- `POST /api/sessions/:id/approve` — host approve → `upcoming` / `live` (**requires host magic-link session**)
 - `POST|DELETE /api/reminders` — Remind Me (POST sends confirmation when Resend is configured)
 - `GET /api/reminders/status` — `{ mode, configured, mailMode, mailConfigured }` (no secrets)
-- `POST /api/auth/magic-link` — host magic-link (Auth OTP; mock when unset)
+- `POST /api/auth/magic-link` — email OTP; `{ mock: true, sessionEstablished: true }` when unset
+- `GET /auth/callback` — Auth redirect (code / token_hash → httpOnly cookies)
+- `GET /api/auth/session` — current host session (no secrets)
+- `POST /api/auth/sign-out` — clear host cookies
 
-Header pills show `LK:mock|livekit|misconfig` and `SB:mock|supabase`. Live room stage chrome shows connection state.
+Header pills show `LK:mock|livekit|misconfig` and `SB:mock|supabase`. Live room stage chrome shows connection state. Host Controls and core-host create appear only after magic-link host sign-in.
 
 ## LiveKit smoke test
 
@@ -175,7 +195,7 @@ With keys set in `apps/web/.env.local`:
 2. Join any Live Now room as a listener (display name + consent)
 3. Confirm stage badge flips to **LiveKit • Connected** (and toast “Connected to LiveKit room”)
 4. Optional: open the same room in a second browser/profile — remote audio attaches when someone publishes
-5. Raise hand → **Demo: Host Controls** → Approve Mic → RoomService grants `canPublish`; enable mic
+5. Host sign-in (magic-link) → **Host Controls** → Approve Mic → RoomService grants `canPublish`; enable mic
 6. Captions remain **client-side ephemeral mock** (no recording / no archive)
 
 API surface:
@@ -190,9 +210,10 @@ API surface:
 2. **Join gate** — display name + regional/community consent
 3. **Live room** — stage, audience, ephemeral STT commentary (no permanent archive)
 4. **Request to speak** — step-up email/pitch → host queue
-5. **Host approve** — Demo: Host Controls pill (approve / decline / force mute) + LiveKit publish grant
-6. **Propose session** — community proposals enter as `pending_review` (core hosts create/approve via API)
+5. **Host approve** — magic-link host → Host Controls pill (approve / decline / force mute) + LiveKit publish grant
+6. **Propose session** — community proposals enter as `pending_review`; signed-in hosts create/approve
 7. **Remind Me** — email prompt (stored on-device) → persist `remind_me` + confirmation email when Resend is set; durable Reminded toggle (idempotent clear)
+8. **Host magic-link** — email OTP only; listeners stay display-name only
 
 ## Visual system
 

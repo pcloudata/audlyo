@@ -23,6 +23,7 @@ export function ProposeModal() {
     userName,
     supabaseMode,
     showToast,
+    hostSession,
   } = useStudio();
   const [mode, setMode] = useState<CreateMode>("community");
   const [title, setTitle] = useState("");
@@ -35,12 +36,29 @@ export function ProposeModal() {
   const [hostEmail, setHostEmail] = useState("");
   const [abstract, setAbstract] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const canCoreCreate = Boolean(hostSession?.canHost);
 
   useEffect(() => {
     if (showProposeModal && userName && !hostName) {
       setHostName(userName);
     }
   }, [showProposeModal, userName, hostName]);
+
+  useEffect(() => {
+    if (!showProposeModal || !hostSession) return;
+    if (hostSession.host?.displayName && !hostName) {
+      setHostName(hostSession.host.displayName);
+    }
+    if (hostSession.email && !hostEmail) {
+      setHostEmail(hostSession.email);
+    }
+  }, [showProposeModal, hostSession, hostName, hostEmail]);
+
+  useEffect(() => {
+    if (!canCoreCreate && mode === "core_host") {
+      setMode("community");
+    }
+  }, [canCoreCreate, mode]);
 
   const startsAtIso = useMemo(() => {
     if (!startsAtLocal) return "";
@@ -108,16 +126,38 @@ export function ProposeModal() {
           </button>
           <button
             type="button"
-            onClick={() => setMode("core_host")}
+            onClick={() => {
+              if (!canCoreCreate) {
+                showToast(
+                  "Sign in with a host magic-link to use core-host create.",
+                );
+                return;
+              }
+              setMode("core_host");
+            }}
             className={`flex-1 cursor-pointer rounded-lg px-3 py-1.5 font-medium transition ${
               mode === "core_host"
                 ? "bg-orange-500/20 text-orange-300"
-                : "text-slate-400 hover:text-slate-200"
+                : canCoreCreate
+                  ? "text-slate-400 hover:text-slate-200"
+                  : "cursor-not-allowed text-slate-600"
             }`}
+            title={
+              canCoreCreate
+                ? "Publish immediately as upcoming or live"
+                : "Requires host magic-link sign-in"
+            }
           >
             Core host create
           </button>
         </div>
+
+        {!canCoreCreate ? (
+          <p className="mt-2 text-[11px] text-slate-500">
+            Core-host create is gated behind host magic-link sign-in (header →
+            Host sign in). Listeners can still propose as community.
+          </p>
+        ) : null}
 
         {mode === "core_host" && supabaseMode === "supabase" ? (
           <p className="mt-2 text-[11px] text-slate-500">
