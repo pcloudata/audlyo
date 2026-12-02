@@ -60,15 +60,17 @@ export function LiveRoom() {
     1 + room.speakers.length + (role === "speaker" ? 1 : 0);
 
   const livekitBadge =
-    livekitMode === "livekit"
-      ? livekitState === "connected"
-        ? "LiveKit • Connected"
-        : livekitState === "connecting"
-          ? "LiveKit • Connecting…"
-          : livekitState === "error"
-            ? "LiveKit • Error"
-            : `LiveKit • ${livekitState}`
-      : "Mock SFU • set LIVEKIT_* for real audio";
+    livekitMode === "misconfig"
+      ? "LiveKit • Misconfig"
+      : livekitMode === "livekit"
+        ? livekitState === "connected"
+          ? "LiveKit • Connected"
+          : livekitState === "connecting"
+            ? "LiveKit • Connecting…"
+            : livekitState === "error"
+              ? "LiveKit • Error"
+              : `LiveKit • ${livekitState}`
+        : "Mock SFU • set LIVEKIT_* for real audio";
 
   return (
     <div>

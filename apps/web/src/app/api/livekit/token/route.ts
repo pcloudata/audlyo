@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import type { UserRole } from "@audlyo/shared";
 import {
+  LiveKitConfigError,
   mintJoinToken,
   readLiveKitEnvFromProcess,
 } from "@audlyo/livekit";
@@ -41,12 +42,34 @@ export async function POST(request: Request) {
   }
 
   const env = readLiveKitEnvFromProcess();
-  const result = await mintJoinToken(env, {
-    roomId,
-    displayName,
-    role,
-    identity: body.identity,
-  });
 
-  return NextResponse.json(result);
+  try {
+    const result = await mintJoinToken(env, {
+      roomId,
+      displayName,
+      role,
+      identity: body.identity,
+    });
+    return NextResponse.json(result);
+  } catch (err) {
+    if (err instanceof LiveKitConfigError) {
+      return NextResponse.json(
+        {
+          error: err.message,
+          code: err.code,
+          missing: err.missing,
+          urlHostsMatch: err.urlHostsMatch,
+        },
+        { status: 503 },
+      );
+    }
+    const message = err instanceof Error ? err.message : String(err);
+    return NextResponse.json(
+      {
+        error: `LiveKit token mint failed: ${message.slice(0, 200)}`,
+        code: "LIVEKIT_MINT_FAILED",
+      },
+      { status: 502 },
+    );
+  }
 }

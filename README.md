@@ -59,11 +59,15 @@ Copy `.env.example` to `apps/web/.env.local`. **Do not invent or commit secrets.
 | `LIVEKIT_URL` | Server | Project URL from LiveKit Cloud (e.g. `wss://your-project.livekit.cloud`) |
 | `LIVEKIT_API_KEY` | Server only | API key for token mint + RoomService |
 | `LIVEKIT_API_SECRET` | Server only | API secret (never expose to the browser) |
-| `NEXT_PUBLIC_LIVEKIT_URL` | Browser | Same project WebSocket URL the client connects to |
+| `NEXT_PUBLIC_LIVEKIT_URL` | Browser / build | Same project WebSocket URL (must match `LIVEKIT_URL` host) |
 
 Create a project at [cloud.livekit.io](https://cloud.livekit.io), copy **URL / API Key / API Secret** into `apps/web/.env.local`, restart `pnpm dev`.
 
-When these are **unset**, the app stays in **mock** mode (UI works; no WebRTC).
+**Same Cloud project required.** `LIVEKIT_URL`, `LIVEKIT_API_KEY`, and `LIVEKIT_API_SECRET` must all come from one LiveKit Cloud project’s **Settings → Keys**. `NEXT_PUBLIC_LIVEKIT_URL` must use that same project host. Mixing URL from project A with keys from project B yields `invalid token` / 401 on join even though the header pill previously showed `LK:livekit`.
+
+On Vercel: set all four under **Project → Settings → Environment Variables** for Production (and Preview if used). After changing `NEXT_PUBLIC_LIVEKIT_URL`, **redeploy** so the build picks it up. Do not invent values; paste only from the LiveKit dashboard. Never commit secrets.
+
+When these are **unset**, the app stays in **mock** mode (UI works; no WebRTC). Partial env (e.g. public URL only) or a failed credentials probe shows **`LK:misconfig`** — not “livekit”.
 
 ### Supabase (session calendar)
 
@@ -87,7 +91,7 @@ API surface:
 - `POST|DELETE /api/reminders` — Remind Me
 - `POST /api/auth/magic-link` — host magic-link (Auth OTP; mock when unset)
 
-Header pills show `LK:mock|livekit` and `SB:mock|supabase`. Live room stage chrome shows connection state.
+Header pills show `LK:mock|livekit|misconfig` and `SB:mock|supabase`. Live room stage chrome shows connection state.
 
 ## LiveKit smoke test
 
@@ -102,9 +106,9 @@ With keys set in `apps/web/.env.local`:
 
 API surface:
 
-- `POST /api/livekit/token` — mint join JWT (listeners subscribe-only; speakers can publish)
+- `POST /api/livekit/token` — mint join JWT (listeners subscribe-only; speakers can publish); `503` with `LIVEKIT_MISCONFIG` when env is incomplete or URL hosts disagree
 - `POST /api/livekit/grant-publish` — host grants/revokes publish via RoomService
-- `GET /api/livekit/status` — `{ mode, configured }` (no secrets)
+- `GET /api/livekit/status` — `{ mode, configured, missing, serverUrlHost, publicUrlHost, urlHostsMatch, apiKeyPrefix, credentialsOk, credentialsReason }` (no secrets; probes RoomService when configured)
 
 ## Product flows (Studio)
 

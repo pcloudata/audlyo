@@ -96,14 +96,28 @@ export async function connectLiveKitRoom(options: {
   });
 
   if (!res.ok) {
-    const text = await res.text();
+    let message = `Token API ${res.status}`;
+    try {
+      const errBody = (await res.json()) as {
+        error?: string;
+        code?: string;
+        missing?: string[];
+      };
+      if (errBody.error) {
+        message = errBody.error;
+      } else if (errBody.code) {
+        message = `${errBody.code}: ${message}`;
+      }
+    } catch {
+      // non-JSON error body
+    }
     const session: LiveKitSession = {
       room: null,
       state: "error",
       identity: null,
       mock: false,
       canPublish: false,
-      error: text || `Token API ${res.status}`,
+      error: message,
       remoteAudioCount: 0,
     };
     emit(session);
