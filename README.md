@@ -174,7 +174,7 @@ Pre-session cron reminders are deferred (confirmation-first). No secrets are inv
 API surface:
 
 - `GET /api/supabase/status` — `{ mode, configured, adminConfigured }` (no secrets)
-- `GET /api/sessions` — discovery calendar (upcoming + pending_review); pass `?email=` for per-listener Reminded flags
+- `GET /api/sessions` — discovery calendar (upcoming + pending_review for hosts); Studio hides `pending_review` from the public schedule; pass `?email=` for per-listener Reminded flags
 - `POST /api/sessions` — **core-host create** → `live` / `upcoming` (**requires host magic-link session**)
 - `POST /api/sessions/propose` — community propose → `pending_review` (account-light)
 - `POST /api/sessions/:id/approve` — host approve → `upcoming` / `live` (**requires host magic-link session**)
@@ -207,11 +207,11 @@ API surface:
 ## Product flows (Studio)
 
 1. **Discovery** — Live Now grid + 24/7 upcoming schedule (timezone CST ↔ UTC)
-2. **Join gate** — display name + regional/community consent
-3. **Live room** — stage, audience, ephemeral STT commentary (no permanent archive)
+2. **Join gate** — display name + explicit regional/community consent (unchecked by default)
+3. **Live room** — stage, LiveKit audience roster when connected, ephemeral demo commentary (no real STT / no permanent archive)
 4. **Request to speak** — step-up email/pitch → host queue
 5. **Host approve** — magic-link host → Host Controls pill (approve / decline / force mute) + LiveKit publish grant
-6. **Propose session** — community proposals enter as `pending_review`; signed-in hosts create/approve
+6. **Propose session** — community proposals enter as `pending_review` (host review queue only); signed-in hosts create/approve for the public calendar
 7. **Remind Me** — email prompt (stored on-device) → persist `remind_me` + confirmation email when Resend is set; durable Reminded toggle (idempotent clear)
 8. **Host magic-link** — email OTP only; listeners stay display-name only
 

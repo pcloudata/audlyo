@@ -27,6 +27,12 @@ export function TranscriptPanel({ room }: { room: LiveRoom }) {
   const role = getUserRole(room.id);
   const scrollRef = useRef<HTMLDivElement>(null);
   const [speakLine, setSpeakLine] = useState("");
+  const hasDemoScript = room.scriptQueue.length > 0;
+  const captionsMode = hasDemoScript
+    ? "demo"
+    : room.transcript.length > 0 || streaming
+      ? "live"
+      : "idle";
 
   const query = transcriptSearch.trim().toLowerCase();
   const entries = room.transcript.filter((entry) => {
@@ -51,8 +57,20 @@ export function TranscriptPanel({ room }: { room: LiveRoom }) {
             <CaptionsIcon className="h-4 w-4" />
             <span>Live Speaker Commentary</span>
           </span>
-          <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] text-emerald-400">
-            STT Stream Active
+          <span
+            className={`rounded px-1.5 py-0.5 font-mono text-[10px] ${
+              captionsMode === "demo"
+                ? "bg-amber-500/15 text-amber-300"
+                : captionsMode === "live"
+                  ? "bg-emerald-500/15 text-emerald-400"
+                  : "bg-slate-800 text-slate-500"
+            }`}
+          >
+            {captionsMode === "demo"
+              ? "Demo captions (not real STT)"
+              : captionsMode === "live"
+                ? "Room commentary"
+                : "Captions idle"}
           </span>
         </div>
         <div className="flex items-center gap-1.5">
@@ -111,7 +129,11 @@ export function TranscriptPanel({ room }: { room: LiveRoom }) {
       >
         {entries.length === 0 ? (
           <div className="py-6 text-center text-xs text-slate-400">
-            No commentary lines matching &quot;{transcriptSearch}&quot;.
+            {query
+              ? `No commentary lines matching "${transcriptSearch}".`
+              : hasDemoScript
+                ? "Waiting for demo caption stream…"
+                : "No live captions yet. Ephemeral commentary appears when speakers contribute — v1 has no real STT."}
           </div>
         ) : (
           entries.map((item) => (
@@ -190,14 +212,14 @@ export function TranscriptPanel({ room }: { room: LiveRoom }) {
             type="text"
             value={speakLine}
             onChange={(e) => setSpeakLine(e.target.value)}
-            placeholder="Simulate speaking into your mic (transcribes live to feed)..."
+            placeholder="Type a line to post as ephemeral commentary (demo — not mic STT)…"
             className="flex-1 rounded-lg border border-emerald-500/40 bg-[#0B0D11] px-3 py-1.5 text-xs text-white outline-none"
           />
           <button
             type="submit"
             className="shrink-0 cursor-pointer rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
           >
-            Speak Live
+            Post line
           </button>
         </form>
       ) : null}

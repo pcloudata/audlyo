@@ -1,6 +1,5 @@
 "use client";
 
-import { SAMPLE_AUDIENCE } from "@/lib/data";
 import { useStudio } from "@/lib/studio-store";
 import { Equalizer } from "./Equalizer";
 import { HostModerationPanel } from "./HostControls";
@@ -35,6 +34,8 @@ export function LiveRoom() {
     livekitState,
     livekitIdentity,
     livekitCanPublish,
+    livekitParticipants,
+    livekitParticipantCount,
   } = useStudio();
 
   const room = getActiveRoom();
@@ -58,6 +59,20 @@ export function LiveRoom() {
   const role = getUserRole(room.id);
   const stageCount =
     1 + room.speakers.length + (role === "speaker" ? 1 : 0);
+
+  const livekitConnected =
+    livekitMode === "livekit" && livekitState === "connected";
+  const remoteAudience = livekitConnected
+    ? livekitParticipants.filter((p) => !p.isLocal)
+    : [];
+  // Prefer LiveKit roster; never surface seed filler listener counts as "in room".
+  const audienceCount = livekitConnected
+    ? livekitParticipantCount
+    : (userName ? 1 : 0) + remoteAudience.length;
+  const micPublishReady =
+    livekitMode !== "livekit" ||
+    livekitState !== "connected" ||
+    livekitCanPublish;
 
   const livekitBadge =
     livekitMode === "misconfig"
@@ -128,9 +143,7 @@ export function LiveRoom() {
             </span>
             <span
               className={`flex items-center gap-1.5 font-mono text-xs ${
-                livekitMode === "livekit" && livekitState === "connected"
-                  ? "text-emerald-400"
-                  : "text-orange-400"
+                livekitConnected ? "text-emerald-400" : "text-orange-400"
               }`}
               title={
                 livekitIdentity
@@ -208,7 +221,9 @@ export function LiveRoom() {
                     </span>
                     <div
                       className={`mt-3 mb-2.5 flex h-14 w-14 items-center justify-center rounded-full bg-gradient-to-br from-emerald-500 to-teal-600 text-base font-bold text-white ${
-                        !userMicMuted ? "speaking-ring-emerald" : ""
+                        !userMicMuted && micPublishReady
+                          ? "speaking-ring-emerald"
+                          : ""
                       }`}
                     >
                       {userInitials || "YO"}
@@ -220,17 +235,23 @@ export function LiveRoom() {
                       Guest Speaker
                     </div>
                     <div className="mt-3 flex w-full items-center justify-center gap-1.5 border-t border-[#232936] pt-2">
-                      <button
-                        type="button"
-                        onClick={toggleUserMic}
-                        className={`cursor-pointer rounded-lg px-2.5 py-1 text-[10px] font-semibold ${
-                          userMicMuted
-                            ? "bg-red-500/20 text-red-300"
-                            : "bg-emerald-600 text-white"
-                        }`}
-                      >
-                        {userMicMuted ? "Unmute" : "Mic Live"}
-                      </button>
+                      {micPublishReady ? (
+                        <button
+                          type="button"
+                          onClick={toggleUserMic}
+                          className={`cursor-pointer rounded-lg px-2.5 py-1 text-[10px] font-semibold ${
+                            userMicMuted
+                              ? "bg-red-500/20 text-red-300"
+                              : "bg-emerald-600 text-white"
+                          }`}
+                        >
+                          {userMicMuted ? "Unmute" : "Mic Live"}
+                        </button>
+                      ) : (
+                        <span className="rounded-lg bg-amber-500/15 px-2.5 py-1 text-[10px] font-semibold text-amber-300">
+                          Publish pending
+                        </span>
+                      )}
                       <button
                         type="button"
                         onClick={() => demoteSelfToListener(room.id)}
@@ -247,15 +268,17 @@ export function LiveRoom() {
               <div className="mt-6 border-t border-[#232936] pt-5">
                 <div className="mb-3 flex items-center justify-between">
                   <span className="font-mono text-xs uppercase tracking-wider text-slate-400">
-                    Global Audience ({room.listenersCount} Listening)
+                    Audience ({audienceCount} in room)
                   </span>
                   <span className="text-[11px] text-slate-500">
-                    Live participants
+                    {livekitConnected
+                      ? "LiveKit participants"
+                      : "No demo roster — LiveKit shows real listeners"}
                   </span>
                 </div>
 
                 <div className="grid grid-cols-4 gap-2 sm:grid-cols-6">
-                  {role !== "speaker" ? (
+                  {role !== "speaker" && userName ? (
                     <div className="flex flex-col items-center rounded-xl border border-orange-500/40 bg-orange-500/10 p-2 text-center">
                       <div className="relative mb-1 flex h-8 w-8 items-center justify-center rounded-full bg-orange-500 text-xs font-bold text-white">
                         {userInitials || "YO"}
@@ -266,7 +289,7 @@ export function LiveRoom() {
                         ) : null}
                       </div>
                       <div className="w-full truncate text-[10px] font-semibold text-white">
-                        {userName || "You"}
+                        {userName}
                       </div>
                       <div className="font-mono text-[9px] text-orange-400">
                         {role === "pending" ? "Raised" : "You"}
@@ -274,9 +297,9 @@ export function LiveRoom() {
                     </div>
                   ) : null}
 
-                  {SAMPLE_AUDIENCE.slice(0, 11).map((person) => (
+                  {remoteAudience.map((person) => (
                     <div
-                      key={person.initials + person.name}
+                      key={person.identity}
                       className="flex flex-col items-center rounded-xl border border-[#232936] bg-[#0B0D11]/80 p-2 text-center"
                     >
                       <div className="mb-1 flex h-8 w-8 items-center justify-center rounded-full bg-slate-800 text-xs font-semibold text-slate-300">
@@ -286,11 +309,25 @@ export function LiveRoom() {
                         {person.name}
                       </div>
                       <div className="w-full truncate text-[9px] text-slate-500">
-                        {person.loc}
+                        Listener
                       </div>
                     </div>
                   ))}
                 </div>
+
+                {!userName && remoteAudience.length === 0 ? (
+                  <p className="mt-3 text-center text-[11px] text-slate-500">
+                    {livekitConnected
+                      ? "You are the only connected participant so far."
+                      : "Join the room to appear here. LiveKit will list real listeners when connected."}
+                  </p>
+                ) : livekitConnected &&
+                  remoteAudience.length === 0 &&
+                  userName ? (
+                  <p className="mt-3 text-center text-[11px] text-slate-500">
+                    No other listeners connected yet.
+                  </p>
+                ) : null}
               </div>
             </div>
 
@@ -336,7 +373,7 @@ export function LiveRoom() {
               <span className="flex items-center gap-2 rounded-xl border border-amber-500/40 bg-amber-500/15 px-4 py-2.5 text-xs font-semibold text-amber-300">
                 <span>✋ Hand Raised — Pending Host Approval</span>
               </span>
-            ) : (
+            ) : micPublishReady ? (
               <button
                 type="button"
                 onClick={toggleUserMic}
@@ -353,6 +390,11 @@ export function LiveRoom() {
                   {userMicMuted ? "Unmute Microphone" : "Microphone Live"}
                 </span>
               </button>
+            ) : (
+              <span className="flex items-center gap-2 rounded-xl border border-amber-500/40 bg-amber-500/15 px-4 py-2.5 text-xs font-semibold text-amber-300">
+                <MicOffIcon className="h-4 w-4" />
+                <span>Mic publish not granted yet</span>
+              </span>
             )}
           </div>
         </div>

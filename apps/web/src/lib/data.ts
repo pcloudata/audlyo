@@ -1,8 +1,4 @@
-import type {
-  AudienceMember,
-  LiveRoom,
-  UpcomingSession,
-} from "@audlyo/shared";
+import type { LiveRoom, UpcomingSession } from "@audlyo/shared";
 
 export const INITIAL_LIVE_ROOMS: LiveRoom[] = [
   {
@@ -426,25 +422,6 @@ export const INITIAL_UPCOMING: UpcomingSession[] = [
     reminded: false,
     status: "upcoming",
   },
-];
-
-export const SAMPLE_AUDIENCE: AudienceMember[] = [
-  { name: "Rohan M.", loc: "Mumbai", initials: "RM" },
-  { name: "Hannah K.", loc: "Berlin", initials: "HK" },
-  { name: "David L.", loc: "Toronto", initials: "DL" },
-  { name: "Yuki S.", loc: "Osaka", initials: "YS" },
-  { name: "Fatima Z.", loc: "Casablanca", initials: "FZ" },
-  { name: "Liam O.", loc: "Dublin", initials: "LO" },
-  { name: "Sofia R.", loc: "Buenos Aires", initials: "SR" },
-  { name: "Chen W.", loc: "Taipei", initials: "CW" },
-  { name: "Noah B.", loc: "New York", initials: "NB" },
-  { name: "Aisha M.", loc: "Nairobi", initials: "AM" },
-  { name: "Viktor P.", loc: "Prague", initials: "VP" },
-  { name: "Grace T.", loc: "Sydney", initials: "GT" },
-  { name: "Omar H.", loc: "Cairo", initials: "OH" },
-  { name: "Elena G.", loc: "Barcelona", initials: "EG" },
-  { name: "Samir K.", loc: "Bangalore", initials: "SK" },
-  { name: "Min-Jae P.", loc: "Seoul", initials: "MP" },
 ];
 
 export const CATEGORIES = [

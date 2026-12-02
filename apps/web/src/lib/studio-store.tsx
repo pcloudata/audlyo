@@ -22,6 +22,7 @@ import { INITIAL_LIVE_ROOMS, INITIAL_UPCOMING } from "./data";
 import {
   connectLiveKitRoom,
   grantPublishViaApi,
+  type LiveKitAudienceMember,
   type LiveKitConnectionState,
 } from "./livekit-room";
 import { upcomingSessionToLiveRoom } from "./session-map";
@@ -75,6 +76,9 @@ interface StudioState {
   livekitState: LiveKitConnectionState;
   livekitIdentity: string | null;
   livekitCanPublish: boolean;
+  /** LiveKit roster for the active room (empty when mock / disconnected). */
+  livekitParticipants: LiveKitAudienceMember[];
+  livekitParticipantCount: number;
   supabaseMode: "mock" | "supabase";
   /** True after a successful Supabase discovery read (incl. 0 rows). */
   discoveryFromSupabase: boolean;
@@ -229,6 +233,10 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     useState<LiveKitConnectionState>("idle");
   const [livekitIdentity, setLivekitIdentity] = useState<string | null>(null);
   const [livekitCanPublish, setLivekitCanPublish] = useState(false);
+  const [livekitParticipants, setLivekitParticipants] = useState<
+    LiveKitAudienceMember[]
+  >([]);
+  const [livekitParticipantCount, setLivekitParticipantCount] = useState(0);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const roomsRef = useRef(rooms);
   const captionsRef = useRef(liveCaptionByRoom);
@@ -448,11 +456,47 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     return () => clearInterval(id);
   }, []);
 
+  const applyLiveKitRoster = useCallback(
+    (roomId: string, session: {
+      state: LiveKitConnectionState;
+      mock: boolean;
+      participants: LiveKitAudienceMember[];
+      participantCount: number;
+      canPublish: boolean;
+      identity: string | null;
+    }) => {
+      setLivekitParticipants(session.participants);
+      setLivekitParticipantCount(session.participantCount);
+      setLivekitCanPublish(session.canPublish);
+      if (session.identity) {
+        livekitIdentityByRoom.current[roomId] = session.identity;
+      }
+      if (
+        session.state === "connected" &&
+        !session.mock &&
+        session.participantCount > 0
+      ) {
+        setRooms((prev) => {
+          const next = prev.map((r) =>
+            r.id === roomId
+              ? { ...r, listenersCount: session.participantCount }
+              : r,
+          );
+          roomsRef.current = next;
+          return next;
+        });
+      }
+    },
+    [],
+  );
+
   const enterRoomDirectly = useCallback(
     async (roomId: string, displayNameOverride?: string) => {
       setActiveRoomId(roomId);
       setSubView("room");
       setLivekitState("connecting");
+      setLivekitParticipants([]);
+      setLivekitParticipantCount(0);
 
       if (livekitDisconnectRef.current) {
         await livekitDisconnectRef.current();
@@ -472,10 +516,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         onState: (session) => {
           setLivekitState(session.state);
           setLivekitIdentity(session.identity);
-          setLivekitCanPublish(session.canPublish);
-          if (session.identity) {
-            livekitIdentityByRoom.current[roomId] = session.identity;
-          }
+          applyLiveKitRoster(roomId, session);
           if (session.mock) setLivekitMode("mock");
           else if (session.state === "connected") setLivekitMode("livekit");
         },
@@ -485,10 +526,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       livekitSetMicRef.current = handle.setMicEnabled;
       setLivekitState(handle.session.state);
       setLivekitIdentity(handle.session.identity);
-      setLivekitCanPublish(handle.session.canPublish);
-      if (handle.session.identity) {
-        livekitIdentityByRoom.current[roomId] = handle.session.identity;
-      }
+      applyLiveKitRoster(roomId, handle.session);
 
       if (handle.session.state === "error" && handle.session.error) {
         showToast(`LiveKit: ${handle.session.error}`);
@@ -499,7 +537,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         showToast("Connected to LiveKit room (audio SFU)");
       }
     },
-    [userName, userRoleByRoom, showToast],
+    [userName, userRoleByRoom, showToast, applyLiveKitRoster],
   );
 
   const initiateJoinRoom = useCallback(
@@ -528,13 +566,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       setUserInitials(initials);
       const targetRoom = pendingJoinRoomId || activeRoomId;
       setPendingJoinRoomId(null);
-      setRooms((prev) =>
-        prev.map((r) =>
-          r.id === targetRoom
-            ? { ...r, listenersCount: r.listenersCount + 1 }
-            : r,
-        ),
-      );
+      // Do not invent listener counts. LiveKit roster updates listenersCount when connected.
       showToast(`Joined as ${trimmed} (Account-light session active)`);
       void enterRoomDirectly(targetRoom, trimmed);
     },
@@ -568,6 +600,8 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     livekitState,
     livekitIdentity,
     livekitCanPublish,
+    livekitParticipants,
+    livekitParticipantCount,
     supabaseMode,
     discoveryFromSupabase,
     remindEmail,
@@ -594,6 +628,17 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       });
     },
     toggleUserMic: () => {
+      // Do not imply a live publish when LiveKit has not granted canPublish.
+      if (
+        livekitMode === "livekit" &&
+        livekitState === "connected" &&
+        !livekitCanPublish
+      ) {
+        showToast(
+          "Microphone publish is not granted yet. Raise your hand and wait for host approval.",
+        );
+        return;
+      }
       setUserMicMuted((m) => {
         const next = !m;
         void livekitSetMicRef.current?.(!next);
@@ -919,11 +964,14 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     submitProposeSession: async (input) => {
       if (!input.title.trim() || !input.hostName.trim()) return;
       const session = await proposeSessionApi(input);
-      setUpcoming((prev) => [session, ...prev]);
+      // Public feed excludes pending_review; hosts keep it for the approve queue.
+      if (session.status !== "pending_review" || hostSession?.canHost) {
+        setUpcoming((prev) => [session, ...prev]);
+      }
       setShowProposeModal(false);
       showToast(
         session.status === "pending_review"
-          ? `Session "${session.title}" submitted for host review (pending_review).`
+          ? `Session "${session.title}" submitted for host review — not on the public calendar until approved.`
           : `Session "${session.title}" added to the 24/7 Upcoming Schedule!`,
       );
     },

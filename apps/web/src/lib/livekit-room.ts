@@ -7,6 +7,7 @@ import {
   type RemoteTrack,
   type RemoteTrackPublication,
   type RemoteParticipant,
+  type Participant,
 } from "livekit-client";
 import type { UserRole } from "@audlyo/shared";
 
@@ -18,6 +19,14 @@ export type LiveKitConnectionState =
   | "error"
   | "mock";
 
+/** Honest audience row derived from LiveKit (no demo filler names). */
+export interface LiveKitAudienceMember {
+  identity: string;
+  name: string;
+  initials: string;
+  isLocal: boolean;
+}
+
 export interface LiveKitSession {
   room: Room | null;
   state: LiveKitConnectionState;
@@ -26,6 +35,10 @@ export interface LiveKitSession {
   canPublish: boolean;
   error: string | null;
   remoteAudioCount: number;
+  /** Connected participants (local + remote), when LiveKit room is live. */
+  participants: LiveKitAudienceMember[];
+  /** room.numParticipants when connected; otherwise 0. */
+  participantCount: number;
 }
 
 export interface TokenApiResponse {
@@ -47,6 +60,44 @@ function attachRemoteAudio(
   el.dataset.participant = participant.identity;
   el.autoplay = true;
   container.appendChild(el);
+}
+
+function initialsFromName(name: string, identity: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+  }
+  if (parts.length === 1 && parts[0].length >= 2) {
+    return parts[0].slice(0, 2).toUpperCase();
+  }
+  return identity.slice(0, 2).toUpperCase() || "?";
+}
+
+function mapParticipant(p: Participant, isLocal: boolean): LiveKitAudienceMember {
+  const name = (p.name || p.identity || "Listener").trim();
+  return {
+    identity: p.identity,
+    name,
+    initials: initialsFromName(name, p.identity),
+    isLocal,
+  };
+}
+
+function collectParticipants(room: Room): LiveKitAudienceMember[] {
+  const list: LiveKitAudienceMember[] = [
+    mapParticipant(room.localParticipant, true),
+  ];
+  room.remoteParticipants.forEach((p) => {
+    list.push(mapParticipant(p, false));
+  });
+  return list;
+}
+
+function emptySessionExtras(): Pick<
+  LiveKitSession,
+  "participants" | "participantCount"
+> {
+  return { participants: [], participantCount: 0 };
 }
 
 /**
@@ -119,6 +170,7 @@ export async function connectLiveKitRoom(options: {
       canPublish: false,
       error: message,
       remoteAudioCount: 0,
+      ...emptySessionExtras(),
     };
     emit(session);
     return {
@@ -140,6 +192,7 @@ export async function connectLiveKitRoom(options: {
       canPublish: payload.canPublish,
       error: null,
       remoteAudioCount: 0,
+      ...emptySessionExtras(),
     };
     emit(session);
     return {
@@ -162,15 +215,29 @@ export async function connectLiveKitRoom(options: {
   const buildSession = (
     state: LiveKitConnectionState,
     error: string | null = null,
-  ): LiveKitSession => ({
-    room,
-    state,
-    identity: payload.identity,
-    mock: false,
-    canPublish: payload.canPublish,
-    error,
-    remoteAudioCount,
-  });
+  ): LiveKitSession => {
+    const connected = state === "connected";
+    const participants = connected ? collectParticipants(room) : [];
+    return {
+      room,
+      state,
+      identity: payload.identity,
+      mock: false,
+      canPublish: payload.canPublish,
+      error,
+      remoteAudioCount,
+      participants,
+      participantCount: connected
+        ? room.numParticipants || participants.length
+        : 0,
+    };
+  };
+
+  const emitRoster = () => {
+    if (room.state === "connected") {
+      emit(buildSession("connected"));
+    }
+  };
 
   emit(buildSession("connecting"));
 
@@ -196,6 +263,11 @@ export async function connectLiveKitRoom(options: {
       emit(buildSession("connected"));
     }
   });
+
+  room.on(RoomEvent.ParticipantConnected, () => emitRoster());
+  room.on(RoomEvent.ParticipantDisconnected, () => emitRoster());
+  room.on(RoomEvent.ParticipantMetadataChanged, () => emitRoster());
+  room.on(RoomEvent.ParticipantNameChanged, () => emitRoster());
 
   room.on(RoomEvent.Disconnected, () => {
     emit(buildSession("disconnected"));
