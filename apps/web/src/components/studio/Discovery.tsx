@@ -29,6 +29,8 @@ export function Discovery() {
     openSpeakDrawer,
     openProposeModal,
     discoveryFromSupabase,
+    remindBusyId,
+    remindEmail,
   } = useStudio();
 
   const filteredUpcoming = upcoming.filter((item) => {
@@ -292,30 +294,45 @@ export function Discovery() {
                 </div>
               </div>
 
-              <div className="flex shrink-0 items-center gap-2 self-end lg:self-center">
-                <button
-                  type="button"
-                  onClick={() => void toggleRemind(item.id)}
-                  className={`flex cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium transition ${
-                    item.reminded
-                      ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
-                      : "border-[#232936] bg-[#0B0D11] text-slate-300 hover:border-slate-600"
-                  }`}
-                >
-                  {item.reminded ? (
-                    <BellRingIcon className="h-3.5 w-3.5" />
-                  ) : (
-                    <BellIcon className="h-3.5 w-3.5" />
-                  )}
-                  <span>{item.reminded ? "Reminded" : "Remind Me"}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => openSpeakDrawer(item.title)}
-                  className="cursor-pointer rounded-xl border border-slate-700 bg-slate-800 px-3.5 py-2 text-xs font-semibold text-slate-100 transition hover:border-orange-500 hover:bg-orange-500 hover:text-white"
-                >
-                  Request Speaker Spot
-                </button>
+              <div className="flex shrink-0 flex-col items-end gap-1 self-end lg:self-center">
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={remindBusyId === item.id}
+                    onClick={() => void toggleRemind(item.id)}
+                    aria-pressed={item.reminded}
+                    className={`flex cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium transition disabled:cursor-wait disabled:opacity-60 ${
+                      item.reminded
+                        ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
+                        : "border-[#232936] bg-[#0B0D11] text-slate-300 hover:border-slate-600"
+                    }`}
+                  >
+                    {item.reminded ? (
+                      <BellRingIcon className="h-3.5 w-3.5" />
+                    ) : (
+                      <BellIcon className="h-3.5 w-3.5" />
+                    )}
+                    <span>
+                      {remindBusyId === item.id
+                        ? "Saving…"
+                        : item.reminded
+                          ? "Reminded"
+                          : "Remind Me"}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openSpeakDrawer(item.title)}
+                    className="cursor-pointer rounded-xl border border-slate-700 bg-slate-800 px-3.5 py-2 text-xs font-semibold text-slate-100 transition hover:border-orange-500 hover:bg-orange-500 hover:text-white"
+                  >
+                    Request Speaker Spot
+                  </button>
+                </div>
+                {item.reminded && remindEmail ? (
+                  <p className="max-w-[14rem] text-right text-[10px] text-slate-500">
+                    Reminder for {remindEmail}
+                  </p>
+                ) : null}
               </div>
             </div>
           ))}

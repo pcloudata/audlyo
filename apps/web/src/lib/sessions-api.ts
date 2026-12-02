@@ -108,25 +108,74 @@ export async function approveSessionApi(
   return data.session;
 }
 
+export type RemindMailMode = "resend" | "unset";
+
+export async function fetchRemindStatus(): Promise<{
+  mode: SessionsMode;
+  configured: boolean;
+  mailMode: RemindMailMode;
+  mailConfigured: boolean;
+}> {
+  const res = await fetch("/api/reminders/status");
+  if (!res.ok) {
+    return {
+      mode: "mock",
+      configured: false,
+      mailMode: "unset",
+      mailConfigured: false,
+    };
+  }
+  const data = (await res.json()) as {
+    mode?: SessionsMode;
+    configured?: boolean;
+    mailMode?: RemindMailMode;
+    mailConfigured?: boolean;
+  };
+  return {
+    mode: data.mode === "supabase" ? "supabase" : "mock",
+    configured: Boolean(data.configured),
+    mailMode: data.mailMode === "resend" ? "resend" : "unset",
+    mailConfigured: Boolean(data.mailConfigured),
+  };
+}
+
 export async function setReminderApi(
   input: ReminderInput,
-): Promise<{ reminded: boolean }> {
+): Promise<{
+  reminded: boolean;
+  emailed: boolean;
+  mailMode: RemindMailMode;
+  mode: SessionsMode;
+}> {
   const res = await fetch("/api/reminders", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(input),
   });
-  const data = (await res.json()) as { reminded?: boolean; error?: string };
+  const data = (await res.json()) as {
+    reminded?: boolean;
+    emailed?: boolean;
+    mailMode?: RemindMailMode;
+    mode?: SessionsMode;
+    error?: string;
+  };
   if (!res.ok) throw new Error(data.error || "Reminder failed");
-  return { reminded: Boolean(data.reminded) };
+  return {
+    reminded: Boolean(data.reminded),
+    emailed: Boolean(data.emailed),
+    mailMode: data.mailMode === "resend" ? "resend" : "unset",
+    mode: data.mode === "supabase" ? "supabase" : "mock",
+  };
 }
 
 export async function clearReminderApi(
   sessionId: string,
-  email?: string,
+  email: string,
 ): Promise<{ reminded: boolean }> {
-  const qs = new URLSearchParams({ sessionId });
-  if (email) qs.set("email", email);
+  const qs = new URLSearchParams({
+    sessionId,
+    email: email.trim(),
+  });
   const res = await fetch(`/api/reminders?${qs}`, { method: "DELETE" });
   const data = (await res.json()) as { reminded?: boolean; error?: string };
   if (!res.ok) throw new Error(data.error || "Clear reminder failed");

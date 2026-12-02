@@ -36,6 +36,7 @@ export interface SupabaseClient {
   ): Promise<UpcomingSession>;
   /** Approve community proposal: pending_review → upcoming|live */
   approveSession(input: ApproveSessionInput): Promise<UpcomingSession>;
+  getSession(sessionId: string): Promise<UpcomingSession | null>;
   setReminder(input: ReminderInput): Promise<{ reminded: boolean }>;
   clearReminder(
     sessionId: string,
@@ -54,11 +55,11 @@ export class MockSupabaseClient implements SupabaseClient {
   private reminders = new Map<string, Set<string>>();
 
   constructor(seed: UpcomingSession[] = []) {
-    this.upcoming = seed.map((s) => ({ ...s }));
-    for (const s of this.upcoming) {
-      if (s.reminded) {
+    this.upcoming = seed.map((s) => ({ ...s, reminded: false }));
+    for (const s of seed) {
+      if (s.reminded && s.remindEmail) {
         const set = this.reminders.get(s.id) ?? new Set();
-        set.add(s.remindEmail || "*");
+        set.add(s.remindEmail);
         this.reminders.set(s.id, set);
       }
     }
@@ -69,10 +70,11 @@ export class MockSupabaseClient implements SupabaseClient {
   }
 
   private isReminded(id: string, email?: string): boolean {
+    // Match Cloud client: Reminded flags only resolve when an email is supplied.
+    if (!email) return false;
     const set = this.reminders.get(id);
     if (!set || set.size === 0) return false;
-    if (!email) return set.size > 0;
-    return set.has(email) || set.has("*");
+    return set.has(email);
   }
 
   async listUpcoming(opts?: {
@@ -156,14 +158,21 @@ export class MockSupabaseClient implements SupabaseClient {
     return { ...item };
   }
 
+  async getSession(sessionId: string): Promise<UpcomingSession | null> {
+    const item = this.upcoming.find((u) => u.id === sessionId);
+    return item ? { ...item } : null;
+  }
+
   async setReminder(input: ReminderInput): Promise<{ reminded: boolean }> {
+    const email = input.email.trim();
+    if (!email) throw new Error("email is required");
     const set = this.reminders.get(input.sessionId) ?? new Set();
-    set.add(input.email);
+    set.add(email);
     this.reminders.set(input.sessionId, set);
     const item = this.upcoming.find((u) => u.id === input.sessionId);
     if (item) {
       item.reminded = true;
-      item.remindEmail = input.email;
+      item.remindEmail = email;
     }
     return { reminded: true };
   }
@@ -173,7 +182,7 @@ export class MockSupabaseClient implements SupabaseClient {
     email?: string,
   ): Promise<{ reminded: boolean }> {
     if (email) {
-      this.reminders.get(sessionId)?.delete(email);
+      this.reminders.get(sessionId)?.delete(email.trim());
     } else {
       this.reminders.delete(sessionId);
     }
@@ -372,12 +381,25 @@ export class SupabaseCloudClient implements SupabaseClient {
     return sessionRowToUpcoming(data as SessionRow, false);
   }
 
+  async getSession(sessionId: string): Promise<UpcomingSession | null> {
+    const { data, error } = await this.db()
+      .from("sessions")
+      .select("*")
+      .eq("id", sessionId)
+      .maybeSingle();
+    if (error) throw new Error(`getSession failed: ${error.message}`);
+    if (!data) return null;
+    return sessionRowToUpcoming(data as SessionRow, false);
+  }
+
   async setReminder(input: ReminderInput): Promise<{ reminded: boolean }> {
+    const email = input.email.trim();
+    if (!email) throw new Error("email is required");
     const client = anonClient(this.env);
     const { error } = await client.from("remind_me").upsert(
       {
         session_id: input.sessionId,
-        email: input.email.trim(),
+        email,
       },
       { onConflict: "session_id,email" },
     );
@@ -391,7 +413,7 @@ export class SupabaseCloudClient implements SupabaseClient {
   ): Promise<{ reminded: boolean }> {
     const client = anonClient(this.env);
     let query = client.from("remind_me").delete().eq("session_id", sessionId);
-    if (email) query = query.eq("email", email);
+    if (email) query = query.eq("email", email.trim());
     const { error } = await query;
     if (error) throw new Error(`clearReminder failed: ${error.message}`);
     return { reminded: false };

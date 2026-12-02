@@ -26,6 +26,12 @@ import {
 } from "./livekit-room";
 import { upcomingSessionToLiveRoom } from "./session-map";
 import {
+  markRemindedLocal,
+  mergeRemindedFlags,
+  readRemindEmail,
+  writeRemindEmail,
+} from "./remind-storage";
+import {
   clearReminderApi,
   createCoreHostSessionApi,
   fetchDiscoverySessions,
@@ -67,6 +73,11 @@ interface StudioState {
   supabaseMode: "mock" | "supabase";
   /** True after a successful Supabase discovery read (incl. 0 rows). */
   discoveryFromSupabase: boolean;
+  /** Listener email for Remind Me (localStorage). */
+  remindEmail: string;
+  /** Session waiting on email prompt before set-reminder. */
+  pendingRemindSessionId: string | null;
+  remindBusyId: string | null;
 }
 
 interface StudioActions {
@@ -97,7 +108,9 @@ interface StudioActions {
   setTranscriptSearch: (val: string) => void;
   copyTranscript: (roomId: string) => Promise<void>;
   submitUserSpokenLine: (roomId: string, text: string) => void;
-  toggleRemind: (upId: string, email?: string) => Promise<void>;
+  toggleRemind: (upId: string) => Promise<void>;
+  cancelRemindEmailPrompt: () => void;
+  confirmRemindEmail: (email: string) => Promise<void>;
   openProposeModal: () => void;
   closeProposeModal: () => void;
   submitProposeSession: (input: ProposeSessionInput) => Promise<void>;
@@ -155,6 +168,15 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     "mock",
   );
   const [discoveryFromSupabase, setDiscoveryFromSupabase] = useState(false);
+  const [remindEmail, setRemindEmail] = useState(() =>
+    typeof window === "undefined" ? "" : readRemindEmail(),
+  );
+  const [pendingRemindSessionId, setPendingRemindSessionId] = useState<
+    string | null
+  >(null);
+  const [remindBusyId, setRemindBusyId] = useState<string | null>(null);
+  const remindEmailRef = useRef(remindEmail);
+  remindEmailRef.current = remindEmail;
   const [subView, setSubView] = useState<SubView>("discovery");
   const [activeRoomId, setActiveRoomId] = useState("room-scaling-2026");
   const [categoryFilter, setCategoryFilter] = useState("All");
@@ -202,6 +224,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   const applyDiscovery = useCallback(
     (mode: "mock" | "supabase", upcomingRows: UpcomingSession[], liveRows: UpcomingSession[]) => {
       setSupabaseMode(mode);
+      const withLocalRemind = mergeRemindedFlags(upcomingRows);
       /**
        * Empty-vs-mock condition:
        * - Supabase client live AND discovery GET succeeds (incl. 0 rows) → no fillers;
@@ -210,7 +233,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
        */
       if (mode === "supabase") {
         setDiscoveryFromSupabase(true);
-        setUpcoming(upcomingRows);
+        setUpcoming(withLocalRemind);
         const nextRooms = liveRows.map((row, i) =>
           upcomingSessionToLiveRoom(row, i),
         );
@@ -232,9 +255,9 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       const seedRooms = cloneRooms(INITIAL_LIVE_ROOMS);
       setRooms(seedRooms);
       roomsRef.current = seedRooms;
-      setUpcoming(
-        upcomingRows.length ? upcomingRows : cloneRooms(INITIAL_UPCOMING),
-      );
+      const base =
+        upcomingRows.length ? withLocalRemind : mergeRemindedFlags(cloneRooms(INITIAL_UPCOMING));
+      setUpcoming(base);
       setActiveRoomId((prev) =>
         seedRooms.some((r) => r.id === prev) ? prev : seedRooms[0]?.id || "",
       );
@@ -247,13 +270,14 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     const seedRooms = cloneRooms(INITIAL_LIVE_ROOMS);
     setRooms(seedRooms);
     roomsRef.current = seedRooms;
-    setUpcoming(cloneRooms(INITIAL_UPCOMING));
+    setUpcoming(mergeRemindedFlags(cloneRooms(INITIAL_UPCOMING)));
     setActiveRoomId(seedRooms[0]?.id || "");
   }, []);
 
   const refreshDiscovery = useCallback(async () => {
     try {
-      const { mode, upcoming: rows, live } = await fetchDiscoverySessions();
+      const email = remindEmailRef.current || undefined;
+      const { mode, upcoming: rows, live } = await fetchDiscoverySessions(email);
       applyDiscovery(mode, rows, live);
     } catch {
       seedMockFillers();
@@ -494,6 +518,9 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     livekitCanPublish,
     supabaseMode,
     discoveryFromSupabase,
+    remindEmail,
+    pendingRemindSessionId,
+    remindBusyId,
     toggleTimezone: () =>
       setTimezoneMode((m) => (m === "LOCAL" ? "UTC" : "LOCAL")),
     setCategoryFilter,
@@ -735,21 +762,96 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       );
       showToast("Spoken commentary transcribed live to the room!");
     },
-    toggleRemind: async (upId, email = "listener@example.com") => {
+    toggleRemind: async (upId) => {
       const item = upcoming.find((u) => u.id === upId);
-      if (!item) return;
-      if (item.reminded) {
-        await clearReminderApi(upId, email);
+      if (!item || remindBusyId) return;
+
+      const email = remindEmailRef.current.trim();
+      if (!item.reminded && !email) {
+        setPendingRemindSessionId(upId);
+        return;
+      }
+      if (!email) {
+        showToast("Add an email to manage reminders.");
+        setPendingRemindSessionId(upId);
+        return;
+      }
+
+      setRemindBusyId(upId);
+      try {
+        if (item.reminded) {
+          await clearReminderApi(upId, email);
+          markRemindedLocal(upId, false);
+          setUpcoming((prev) =>
+            prev.map((u) => (u.id === upId ? { ...u, reminded: false } : u)),
+          );
+          showToast("Reminder removed.");
+        } else {
+          const result = await setReminderApi({ sessionId: upId, email });
+          markRemindedLocal(upId, true);
+          setUpcoming((prev) =>
+            prev.map((u) => (u.id === upId ? { ...u, reminded: true } : u)),
+          );
+          if (result.emailed) {
+            showToast(`Reminder set — confirmation emailed for "${item.title}"`);
+          } else if (result.mailMode === "unset") {
+            showToast(
+              `Reminder saved for "${item.title}" (email delivery not configured)`,
+            );
+          } else {
+            showToast(`Reminder saved for "${item.title}"`);
+          }
+        }
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : "Reminder update failed";
+        showToast(message);
+      } finally {
+        setRemindBusyId(null);
+      }
+    },
+    cancelRemindEmailPrompt: () => setPendingRemindSessionId(null),
+    confirmRemindEmail: async (email) => {
+      const trimmed = email.trim();
+      const sessionId = pendingRemindSessionId;
+      if (!sessionId || !trimmed) return;
+      writeRemindEmail(trimmed);
+      remindEmailRef.current = trimmed;
+      setRemindEmail(trimmed);
+      setPendingRemindSessionId(null);
+
+      const item = upcoming.find((u) => u.id === sessionId);
+      setRemindBusyId(sessionId);
+      try {
+        const result = await setReminderApi({
+          sessionId,
+          email: trimmed,
+        });
+        markRemindedLocal(sessionId, true);
         setUpcoming((prev) =>
-          prev.map((u) => (u.id === upId ? { ...u, reminded: false } : u)),
+          prev.map((u) =>
+            u.id === sessionId ? { ...u, reminded: true } : u,
+          ),
         );
-        showToast("Reminder removed.");
-      } else {
-        await setReminderApi({ sessionId: upId, email });
-        setUpcoming((prev) =>
-          prev.map((u) => (u.id === upId ? { ...u, reminded: true } : u)),
-        );
-        showToast(`Reminder set for "${item.title}"`);
+        // Re-fetch so server reminded flags match this email
+        await refreshDiscovery();
+        const title = item?.title ?? "session";
+        if (result.emailed) {
+          showToast(`Reminder set — confirmation emailed for "${title}"`);
+        } else if (result.mailMode === "unset") {
+          showToast(
+            `Reminder saved for "${title}" (email delivery not configured)`,
+          );
+        } else {
+          showToast(`Reminder saved for "${title}"`);
+        }
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : "Reminder update failed";
+        showToast(message);
+        throw err;
+      } finally {
+        setRemindBusyId(null);
       }
     },
     openProposeModal: () => setShowProposeModal(true),
