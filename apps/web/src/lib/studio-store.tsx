@@ -60,7 +60,7 @@ interface StudioState {
   speakTargetTitle: string;
   showProposeModal: boolean;
   toastMessage: string | null;
-  livekitMode: "mock" | "livekit";
+  livekitMode: "mock" | "livekit" | "misconfig";
   livekitState: LiveKitConnectionState;
   livekitIdentity: string | null;
   livekitCanPublish: boolean;
@@ -181,7 +181,9 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   const [speakTargetTitle, setSpeakTargetTitle] = useState("");
   const [showProposeModal, setShowProposeModal] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
-  const [livekitMode, setLivekitMode] = useState<"mock" | "livekit">("mock");
+  const [livekitMode, setLivekitMode] = useState<
+    "mock" | "livekit" | "misconfig"
+  >("mock");
   const [livekitState, setLivekitState] =
     useState<LiveKitConnectionState>("idle");
   const [livekitIdentity, setLivekitIdentity] = useState<string | null>(null);
@@ -262,8 +264,12 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     void fetch("/api/livekit/status")
       .then((r) => r.json())
-      .then((data: { mode?: "mock" | "livekit" }) => {
-        if (data.mode === "livekit" || data.mode === "mock") {
+      .then((data: { mode?: "mock" | "livekit" | "misconfig" }) => {
+        if (
+          data.mode === "livekit" ||
+          data.mode === "mock" ||
+          data.mode === "misconfig"
+        ) {
           setLivekitMode(data.mode);
         }
       })

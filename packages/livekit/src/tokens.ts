@@ -1,6 +1,7 @@
 import { AccessToken } from "livekit-server-sdk";
 import type { JoinTokenRequest, UserRole } from "@audlyo/shared";
 import {
+  diagnoseLiveKitConfig,
   isLiveKitServerConfigured,
   liveKitWsUrl,
   type LiveKitEnv,
@@ -26,6 +27,19 @@ export interface MockToken {
 
 export type TokenResult = MintedToken | MockToken;
 
+export class LiveKitConfigError extends Error {
+  readonly code = "LIVEKIT_MISCONFIG" as const;
+  readonly missing: string[];
+  readonly urlHostsMatch: boolean | null;
+
+  constructor(message: string, diagnosis: ReturnType<typeof diagnoseLiveKitConfig>) {
+    super(message);
+    this.name = "LiveKitConfigError";
+    this.missing = diagnosis.missing;
+    this.urlHostsMatch = diagnosis.urlHostsMatch;
+  }
+}
+
 function roleCanPublish(role: UserRole): boolean {
   return role === "speaker";
 }
@@ -46,6 +60,9 @@ export function participantIdentity(
 /**
  * Mint a LiveKit access token for room join.
  * Listeners subscribe-only; speakers get canPublish for mic.
+ *
+ * Throws LiveKitConfigError for partial / host-mismatch env (never mints
+ * with an empty secret). Returns mock when all LiveKit env is unset.
  */
 export async function mintJoinToken(
   env: LiveKitEnv,
@@ -54,8 +71,19 @@ export async function mintJoinToken(
   const identity =
     request.identity || participantIdentity(request.displayName, request.role);
   const canPublish = roleCanPublish(request.role);
+  const diagnosis = diagnoseLiveKitConfig(env);
 
+  // Partial config (e.g. public URL only, or missing secret) — do not mint.
   if (!isLiveKitServerConfigured(env)) {
+    const anyLiveKitEnv = Boolean(
+      env.url || env.publicUrl || env.apiKey || env.apiSecret,
+    );
+    if (anyLiveKitEnv) {
+      throw new LiveKitConfigError(
+        `LiveKit env incomplete (missing ${diagnosis.missing.join(", ") || "credentials"}). Set LIVEKIT_URL, LIVEKIT_API_KEY, and LIVEKIT_API_SECRET from the same Cloud project.`,
+        diagnosis,
+      );
+    }
     return {
       token: null,
       url: null,
@@ -64,6 +92,21 @@ export async function mintJoinToken(
       canPublish,
       mock: true,
     };
+  }
+
+  if (diagnosis.mode === "misconfig" && diagnosis.urlHostsMatch === false) {
+    throw new LiveKitConfigError(
+      `LIVEKIT_URL host (${diagnosis.serverUrlHost}) does not match NEXT_PUBLIC_LIVEKIT_URL host (${diagnosis.publicUrlHost}). Both must be the same LiveKit Cloud project.`,
+      diagnosis,
+    );
+  }
+
+  // Refuse empty/whitespace credentials even if somehow present.
+  if (!env.apiKey || !env.apiSecret) {
+    throw new LiveKitConfigError(
+      "LIVEKIT_API_KEY and LIVEKIT_API_SECRET are required to mint tokens.",
+      diagnosis,
+    );
   }
 
   const at = new AccessToken(env.apiKey, env.apiSecret, {

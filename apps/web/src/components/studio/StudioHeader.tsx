@@ -57,9 +57,19 @@ export function StudioHeader() {
         <div className="flex items-center gap-2.5">
           <div
             className="hidden items-center gap-1.5 rounded-xl border border-[#232936] bg-[#141820] px-2.5 py-1.5 font-mono text-[10px] text-slate-500 sm:flex"
-            title="Integration mode (mock until keys are set)"
+            title={
+              livekitMode === "misconfig"
+                ? "LiveKit env incomplete or URL/key project mismatch — check Vercel LIVEKIT_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET (same Cloud project)"
+                : "Integration mode (mock until keys are set)"
+            }
           >
-            <span>LK:{livekitMode}</span>
+            <span
+              className={
+                livekitMode === "misconfig" ? "text-amber-400" : undefined
+              }
+            >
+              LK:{livekitMode}
+            </span>
             <span className="text-slate-700">·</span>
             <span>SB:{supabaseMode}</span>
           </div>
