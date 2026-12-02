@@ -7,6 +7,7 @@ import { JoinGate } from "./JoinGate";
 import { LiveRoom } from "./LiveRoom";
 import { MiniPlayer } from "./MiniPlayer";
 import { ProposeModal } from "./ProposeModal";
+import { RemindEmailModal } from "./RemindEmailModal";
 import { SpeakDrawer } from "./SpeakDrawer";
 import { StudioHeader } from "./StudioHeader";
 import { Toast } from "./Toast";
@@ -24,6 +25,7 @@ function StudioShell() {
       <JoinGate />
       <SpeakDrawer />
       <ProposeModal />
+      <RemindEmailModal />
       <HostDemoPill />
       <Toast />
     </div>

@@ -84,8 +84,11 @@ Set these under **Project Settings → Environment Variables** for **Production*
 | `SUPABASE_SERVICE_ROLE_KEY` | For core-host create/approve | Server only |
 | `NEXT_PUBLIC_SUPABASE_URL` | Optional | Browser mirror of `SUPABASE_URL` |
 | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Optional | Browser mirror of `SUPABASE_ANON_KEY` |
+| `RESEND_API_KEY` | For Remind Me email | Resend API key (server only) |
+| `REMIND_FROM_EMAIL` | For Remind Me email | Verified from address (e.g. `Audlyo <reminders@yourdomain.com>`) |
+| `NEXT_PUBLIC_APP_URL` | Optional | Public site URL in confirmation emails |
 
-There is no app-owned public base URL env today (no `NEXT_PUBLIC_APP_URL` / `SITE_URL`). After first deploy, add the Vercel URL to Supabase Auth redirect allow-list if you use magic-link.
+After first deploy, add the Vercel URL to Supabase Auth redirect allow-list if you use magic-link.
 
 Unset LiveKit / Supabase keys → app still builds and serves in **mock** mode (UI soft launch without secrets).
 
@@ -130,16 +133,36 @@ When these are **unset**, the app stays in **mock** mode (UI works; no WebRTC). 
 | `NEXT_PUBLIC_SUPABASE_URL` | Optional browser mirror of `SUPABASE_URL` |
 | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Optional browser mirror of `SUPABASE_ANON_KEY` |
 
-Apply SQL under `packages/supabase/migrations/` (schema + optional core-host seed). When keys are **unset**, discovery falls back to the mock seed.
+Apply SQL under `packages/supabase/migrations/` in order (schema, optional core-host seed, Remind Me upsert UPDATE policy). When keys are **unset**, discovery falls back to the mock seed.
+
+### Remind Me email (Resend transactional)
+
+Product lock: Remind Me is email via Supabase Auth / transactional mail. **Persistence** uses Supabase `remind_me` (or in-memory mock when Supabase is unset). **Delivery** for v1 is a **confirmation email on set** via [Resend](https://resend.com) (same provider can also be wired as Supabase Auth custom SMTP for magic-link — sibling path).
+
+| Variable | Purpose |
+|---|---|
+| `RESEND_API_KEY` | Server-only Resend API key |
+| `REMIND_FROM_EMAIL` | Verified sender (`Name <email@domain>`) |
+| `NEXT_PUBLIC_APP_URL` | Optional link target in the confirmation body (defaults to soft-launch host in copy) |
+
+Setup:
+
+1. Create a Resend account → API key → verify a sending domain (or use Resend’s onboarding sender while testing).
+2. Set `RESEND_API_KEY` + `REMIND_FROM_EMAIL` in `apps/web/.env.local` and on Vercel (Production + Preview). **Redeploy** after changing server env.
+3. Optional: set `NEXT_PUBLIC_APP_URL` to `https://audlyo.vercel.app` (or custom domain).
+4. Smoke: `GET /api/reminders/status` → `mailConfigured:true` / `mailMode:"resend"` when both keys are set; otherwise `mailMode:"unset"` (reminders still save; no pretend send).
+
+Pre-session cron reminders are deferred (confirmation-first). No secrets are invented or committed.
 
 API surface:
 
 - `GET /api/supabase/status` — `{ mode, configured, adminConfigured }` (no secrets)
-- `GET /api/sessions` — discovery calendar (upcoming + pending_review)
+- `GET /api/sessions` — discovery calendar (upcoming + pending_review); pass `?email=` for per-listener Reminded flags
 - `POST /api/sessions` — **core-host create** → `live` / `upcoming`
 - `POST /api/sessions/propose` — community propose → `pending_review`
 - `POST /api/sessions/:id/approve` — core-host approve → `upcoming` / `live`
-- `POST|DELETE /api/reminders` — Remind Me
+- `POST|DELETE /api/reminders` — Remind Me (POST sends confirmation when Resend is configured)
+- `GET /api/reminders/status` — `{ mode, configured, mailMode, mailConfigured }` (no secrets)
 - `POST /api/auth/magic-link` — host magic-link (Auth OTP; mock when unset)
 
 Header pills show `LK:mock|livekit|misconfig` and `SB:mock|supabase`. Live room stage chrome shows connection state.
@@ -169,7 +192,7 @@ API surface:
 4. **Request to speak** — step-up email/pitch → host queue
 5. **Host approve** — Demo: Host Controls pill (approve / decline / force mute) + LiveKit publish grant
 6. **Propose session** — community proposals enter as `pending_review` (core hosts create/approve via API)
-7. **Remind Me** — toggle reminder (Supabase `remind_me` when configured; mock otherwise)
+7. **Remind Me** — email prompt (stored on-device) → persist `remind_me` + confirmation email when Resend is set; durable Reminded toggle (idempotent clear)
 
 ## Visual system
 
