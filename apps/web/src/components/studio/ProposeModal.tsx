@@ -96,8 +96,8 @@ export function ProposeModal() {
                 : (
                   <>
                     Community proposals land as{" "}
-                    <code className="text-orange-300">pending_review</code> until
-                    a core host approves.
+                    <code className="text-orange-300">pending_review</code> and
+                    stay off the public calendar until a core host approves.
                   </>
                 )}
             </p>
@@ -369,7 +369,7 @@ export function ProposeModal() {
                 ? "Saving…"
                 : mode === "core_host"
                   ? "Create Session"
-                  : "Publish to Schedule"}
+                  : "Submit for host review"}
             </button>
           </div>
         </form>

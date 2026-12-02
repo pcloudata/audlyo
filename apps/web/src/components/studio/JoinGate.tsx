@@ -11,9 +11,12 @@ export function JoinGate() {
     getActiveRoom,
     closeJoinModal,
     submitListenerJoin,
+    livekitMode,
+    livekitState,
+    livekitParticipantCount,
   } = useStudio();
   const [name, setName] = useState("");
-  const [consented, setConsented] = useState(true);
+  const [consented, setConsented] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -21,7 +24,7 @@ export function JoinGate() {
       setTimeout(() => inputRef.current?.focus(), 40);
     } else {
       setName("");
-      setConsented(true);
+      setConsented(false);
     }
   }, [pendingJoinRoomId]);
 
@@ -31,6 +34,12 @@ export function JoinGate() {
     rooms.find((r) => r.id === pendingJoinRoomId) || getActiveRoom();
 
   if (!targetRoom) return null;
+
+  const livekitConnected =
+    livekitMode === "livekit" && livekitState === "connected";
+  const listeningLabel = livekitConnected
+    ? `${livekitParticipantCount} in LiveKit room`
+    : "Listener count from LiveKit when connected";
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
@@ -57,8 +66,7 @@ export function JoinGate() {
         <div className="mb-4 rounded-xl border border-slate-800 bg-slate-900/80 p-3 text-xs text-slate-300">
           <div className="mb-0.5 font-semibold">{targetRoom.title}</div>
           <div className="opacity-75">
-            Hosted by {targetRoom.host.name} • {targetRoom.listenersCount}{" "}
-            listening now
+            Hosted by {targetRoom.host.name} • {listeningLabel}
           </div>
         </div>
 
@@ -89,6 +97,7 @@ export function JoinGate() {
           <label className="flex cursor-pointer select-none items-start gap-2.5 text-xs leading-relaxed opacity-85">
             <input
               type="checkbox"
+              required
               checked={consented}
               onChange={(e) => setConsented(e.target.checked)}
               className="mt-0.5 rounded accent-orange-600"
@@ -110,7 +119,8 @@ export function JoinGate() {
             </button>
             <button
               type="submit"
-              className="cursor-pointer rounded-xl bg-orange-500 px-5 py-2.5 text-xs font-semibold text-white shadow-lg transition hover:bg-orange-600"
+              disabled={!consented || !name.trim()}
+              className="cursor-pointer rounded-xl bg-orange-500 px-5 py-2.5 text-xs font-semibold text-white shadow-lg transition hover:bg-orange-600 disabled:cursor-not-allowed disabled:opacity-40"
             >
               Enter Room as Listener →
             </button>

@@ -26,7 +26,9 @@ export function MiniPlayer() {
   const text =
     streaming?.visibleText ||
     last?.text ||
-    "Live audio session in progress...";
+    (room.scriptQueue.length
+      ? "Demo caption stream…"
+      : "Listening — captions appear when commentary is posted");
 
   return (
     <div className="fixed inset-x-0 bottom-0 z-30 border-t border-orange-500/40 bg-[#141820]/95 px-4 py-2.5 shadow-2xl backdrop-blur-md">

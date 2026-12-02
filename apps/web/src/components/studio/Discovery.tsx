@@ -36,12 +36,18 @@ export function Discovery() {
     showToast,
   } = useStudio();
 
-  const filteredUpcoming = upcoming.filter((item) => {
+  // Public calendar is core-team upcoming only; hosts also see pending_review to approve.
+  const visibleUpcoming = upcoming.filter(
+    (item) =>
+      item.status !== "pending_review" || Boolean(hostSession?.canHost),
+  );
+  const filteredUpcoming = visibleUpcoming.filter((item) => {
     const catOk =
       categoryFilter === "All" || item.category === categoryFilter;
     const dayOk = dayFilter === "All" || item.dayLabel === dayFilter;
     return catOk && dayOk;
   });
+  const filtersActive = categoryFilter !== "All" || dayFilter !== "All";
 
   return (
     <>
@@ -104,11 +110,14 @@ export function Discovery() {
                       </span>
                     </div>
                     <span className="flex items-center gap-1.5 font-mono text-[11px] text-slate-400">
-                      <Equalizer colorClass="bg-orange-400" active />
+                      <Equalizer
+                        colorClass="bg-orange-400"
+                        active={room.listenersCount > 0}
+                      />
                       <span className="font-semibold text-slate-200">
                         {room.listenersCount}
                       </span>{" "}
-                      listening
+                      {room.listenersCount === 1 ? "listener" : "listeners"}
                     </span>
                   </div>
 
@@ -200,7 +209,10 @@ export function Discovery() {
               24/7 Global Upcoming Schedule
             </h2>
             <p className="text-xs text-slate-400">
-              Continuous sessions across Americas, Europe, and APAC timezones
+              Core-team published sessions
+              {hostSession?.canHost
+                ? " · pending community proposals visible to hosts"
+                : ""}
             </p>
           </div>
 
@@ -243,20 +255,39 @@ export function Discovery() {
         {filteredUpcoming.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-[#232936] bg-[#141820]/60 px-6 py-10 text-center">
             <h3 className="text-sm font-bold text-white">
-              No upcoming sessions
+              {filtersActive && visibleUpcoming.length > 0
+                ? "No sessions match these filters"
+                : "No upcoming sessions"}
             </h3>
             <p className="mx-auto mt-2 max-w-md text-xs text-slate-400">
-              {discoveryFromSupabase
-                ? "The calendar is empty in Supabase. Use Core host create to publish a real session."
-                : "Nothing scheduled yet for this filter."}
+              {filtersActive && visibleUpcoming.length > 0
+                ? `Nothing in ${dayFilter === "All" ? "all days" : dayFilter}${
+                    categoryFilter !== "All" ? ` · ${categoryFilter}` : ""
+                  }. Clear filters to see the full schedule.`
+                : discoveryFromSupabase
+                  ? "The public calendar is empty. A signed-in core host can publish a session, or propose one for review."
+                  : "Nothing on the public schedule yet."}
             </p>
-            <button
-              type="button"
-              onClick={openProposeModal}
-              className="mt-4 cursor-pointer rounded-xl border border-orange-500/40 bg-orange-500/15 px-4 py-2 text-xs font-semibold text-orange-300 hover:bg-orange-500/25"
-            >
-              Propose / Create Session
-            </button>
+            {filtersActive && visibleUpcoming.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setCategoryFilter("All");
+                  setDayFilter("All");
+                }}
+                className="mt-4 cursor-pointer rounded-xl border border-slate-700 bg-slate-800 px-4 py-2 text-xs font-semibold text-slate-100 hover:border-orange-500 hover:text-white"
+              >
+                Clear filters
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={openProposeModal}
+                className="mt-4 cursor-pointer rounded-xl border border-orange-500/40 bg-orange-500/15 px-4 py-2 text-xs font-semibold text-orange-300 hover:bg-orange-500/25"
+              >
+                Propose / Create Session
+              </button>
+            )}
           </div>
         ) : (
         <div className="divide-y divide-[#232936] rounded-2xl border border-[#232936] bg-[#141820]">
@@ -317,39 +348,49 @@ export function Discovery() {
                       Approve
                     </button>
                   ) : null}
-                  <button
-                    type="button"
-                    disabled={remindBusyId === item.id}
-                    onClick={() => void toggleRemind(item.id)}
-                    aria-pressed={item.reminded}
-                    className={`flex cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium transition disabled:cursor-wait disabled:opacity-60 ${
-                      item.reminded
-                        ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
-                        : "border-[#232936] bg-[#0B0D11] text-slate-300 hover:border-slate-600"
-                    }`}
-                  >
-                    {item.reminded ? (
-                      <BellRingIcon className="h-3.5 w-3.5" />
-                    ) : (
-                      <BellIcon className="h-3.5 w-3.5" />
-                    )}
-                    <span>
-                      {remindBusyId === item.id
-                        ? "Saving…"
-                        : item.reminded
-                          ? "Reminded"
-                          : "Remind Me"}
+                  {item.status === "pending_review" ? (
+                    <span className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs font-medium text-amber-300">
+                      Host review queue
                     </span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => openSpeakDrawer(item.title)}
-                    className="cursor-pointer rounded-xl border border-slate-700 bg-slate-800 px-3.5 py-2 text-xs font-semibold text-slate-100 transition hover:border-orange-500 hover:bg-orange-500 hover:text-white"
-                  >
-                    Request Speaker Spot
-                  </button>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        disabled={remindBusyId === item.id}
+                        onClick={() => void toggleRemind(item.id)}
+                        aria-pressed={item.reminded}
+                        className={`flex cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium transition disabled:cursor-wait disabled:opacity-60 ${
+                          item.reminded
+                            ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
+                            : "border-[#232936] bg-[#0B0D11] text-slate-300 hover:border-slate-600"
+                        }`}
+                      >
+                        {item.reminded ? (
+                          <BellRingIcon className="h-3.5 w-3.5" />
+                        ) : (
+                          <BellIcon className="h-3.5 w-3.5" />
+                        )}
+                        <span>
+                          {remindBusyId === item.id
+                            ? "Saving…"
+                            : item.reminded
+                              ? "Reminded"
+                              : "Remind Me"}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openSpeakDrawer(item.title)}
+                        className="cursor-pointer rounded-xl border border-slate-700 bg-slate-800 px-3.5 py-2 text-xs font-semibold text-slate-100 transition hover:border-orange-500 hover:bg-orange-500 hover:text-white"
+                      >
+                        Request Speaker Spot
+                      </button>
+                    </>
+                  )}
                 </div>
-                {item.reminded && remindEmail ? (
+                {item.status !== "pending_review" &&
+                item.reminded &&
+                remindEmail ? (
                   <p className="max-w-[14rem] text-right text-[10px] text-slate-500">
                     Reminder for {remindEmail}
                   </p>
