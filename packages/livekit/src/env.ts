@@ -191,3 +191,104 @@ export function liveKitWsUrl(env: LiveKitEnv): string {
   if (raw.startsWith("https://")) return raw.replace(/^https:/i, "wss:");
   return raw;
 }
+
+/** Default explicit-dispatch name — must match apps/captions-agent. */
+export const DEFAULT_CAPTIONS_AGENT_NAME = "audlyo-captions";
+
+export type CaptionsMode = "unset" | "enabled" | "misconfig";
+
+export interface CaptionsEnv {
+  /** When true, web app dispatches the captions agent and UI expects live STT. */
+  enabled: boolean;
+  /** Explicit agent dispatch name (LiveKit Agents). */
+  agentName: string;
+  /** Inference model id (documentation / status only — agent process owns STT). */
+  sttModel: string;
+  /** Monolingual language code (documentation / status only). */
+  sttLanguage: string;
+}
+
+export interface CaptionsStatus {
+  mode: CaptionsMode;
+  enabled: boolean;
+  agentName: string | null;
+  sttModel: string;
+  sttLanguage: string;
+  /** LiveKit server credentials present (required for Inference + dispatch). */
+  livekitConfigured: boolean;
+  /** Why mode is unset / misconfig — safe for clients. */
+  reason: string | null;
+}
+
+export interface CaptionsDispatchResult {
+  ok: boolean;
+  skipped: boolean;
+  mock: boolean;
+  agentName: string;
+  roomName: string;
+  dispatchId?: string;
+  alreadyPresent?: boolean;
+  message?: string;
+}
+
+export function readCaptionsEnvFromProcess(
+  env: Record<string, string | undefined> = process.env,
+): CaptionsEnv {
+  const flag = sanitizeEnvValue(env.LIVEKIT_CAPTIONS_ENABLED)?.toLowerCase();
+  const enabled =
+    flag === "1" || flag === "true" || flag === "yes" || flag === "on";
+  const agentName =
+    sanitizeEnvValue(env.LIVEKIT_CAPTIONS_AGENT_NAME) ||
+    DEFAULT_CAPTIONS_AGENT_NAME;
+  const sttModel =
+    sanitizeEnvValue(env.LIVEKIT_CAPTIONS_STT_MODEL) || "deepgram/nova-3";
+  const sttLanguage =
+    sanitizeEnvValue(env.LIVEKIT_CAPTIONS_STT_LANGUAGE) || "en";
+  return { enabled, agentName, sttModel, sttLanguage };
+}
+
+/** Safe status for APIs / Studio — never includes secrets. */
+export function diagnoseCaptionsConfig(
+  livekit: LiveKitEnv,
+  captions: CaptionsEnv = readCaptionsEnvFromProcess(),
+): CaptionsStatus {
+  const livekitConfigured = isLiveKitServerConfigured(livekit);
+  const sttModel = captions.sttModel;
+  const sttLanguage = captions.sttLanguage;
+
+  if (!captions.enabled) {
+    return {
+      mode: "unset",
+      enabled: false,
+      agentName: null,
+      sttModel,
+      sttLanguage,
+      livekitConfigured,
+      reason:
+        "LIVEKIT_CAPTIONS_ENABLED is not set — Studio keeps demo/idle captions; no agent dispatch.",
+    };
+  }
+
+  if (!livekitConfigured) {
+    return {
+      mode: "misconfig",
+      enabled: true,
+      agentName: captions.agentName,
+      sttModel,
+      sttLanguage,
+      livekitConfigured: false,
+      reason:
+        "Captions enabled but LiveKit URL/key/secret incomplete — cannot dispatch Inference STT agent.",
+    };
+  }
+
+  return {
+    mode: "enabled",
+    enabled: true,
+    agentName: captions.agentName,
+    sttModel,
+    sttLanguage,
+    livekitConfigured: true,
+    reason: null,
+  };
+}

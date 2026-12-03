@@ -48,6 +48,37 @@ export interface TokenApiResponse {
   identity: string;
   canPublish: boolean;
   mock: boolean;
+  captions?: {
+    enabled: boolean;
+    agentName: string | null;
+    dispatch: {
+      ok: boolean;
+      skipped: boolean;
+      alreadyPresent: boolean;
+      message?: string;
+    } | null;
+  };
+}
+
+/** Ephemeral caption segment from LiveKit `lk.transcription` text streams. */
+export interface LiveKitCaptionEvent {
+  identity: string;
+  name: string;
+  text: string;
+  isFinal: boolean;
+  segmentId: string;
+  trackId: string | null;
+}
+
+const TRANSCRIPTION_TOPIC = "lk.transcription";
+
+function attrFlag(
+  attributes: Record<string, string> | undefined,
+  key: string,
+): boolean {
+  if (!attributes) return false;
+  const v = attributes[key];
+  return v === "true" || v === "1" || (v as unknown) === true;
 }
 
 function attachRemoteAudio(
@@ -126,11 +157,14 @@ export async function connectLiveKitRoom(options: {
   identity?: string;
   audioContainer?: HTMLElement | null;
   onState?: (session: LiveKitSession) => void;
+  /** Live captions from Inference STT agent (`lk.transcription`). */
+  onCaption?: (event: LiveKitCaptionEvent) => void;
 }): Promise<{
   session: LiveKitSession;
   room: Room | null;
   disconnect: () => Promise<void>;
   setMicEnabled: (enabled: boolean) => Promise<void>;
+  captionsEnabled: boolean;
 }> {
   const emit = (session: LiveKitSession) => options.onState?.(session);
   const audioContainer = ensureAudioContainer(options.audioContainer);
@@ -178,10 +212,12 @@ export async function connectLiveKitRoom(options: {
       room: null,
       disconnect: async () => undefined,
       setMicEnabled: async () => undefined,
+      captionsEnabled: false,
     };
   }
 
   const payload = (await res.json()) as TokenApiResponse;
+  const captionsEnabled = Boolean(payload.captions?.enabled);
 
   if (payload.mock || !payload.token || !payload.url) {
     const session: LiveKitSession = {
@@ -200,6 +236,7 @@ export async function connectLiveKitRoom(options: {
       room: null,
       disconnect: async () => undefined,
       setMicEnabled: async () => undefined,
+      captionsEnabled: false,
     };
   }
 
@@ -273,6 +310,43 @@ export async function connectLiveKitRoom(options: {
     emit(buildSession("disconnected"));
   });
 
+  if (options.onCaption) {
+    room.registerTextStreamHandler(
+      TRANSCRIPTION_TOPIC,
+      (reader, participantInfo) => {
+        void (async () => {
+          try {
+            const text = await reader.readAll();
+            if (!text?.trim()) return;
+            const attrs = reader.info.attributes as
+              | Record<string, string>
+              | undefined;
+            const identity = participantInfo.identity;
+            const remote = room.getParticipantByIdentity(identity);
+            const name = (
+              remote?.name ||
+              identity ||
+              "Speaker"
+            ).trim();
+            options.onCaption?.({
+              identity,
+              name,
+              text: text.trim(),
+              isFinal: attrFlag(attrs, "lk.transcription_final"),
+              segmentId:
+                attrs?.["lk.segment_id"] ||
+                reader.info.id ||
+                `seg-${Date.now()}`,
+              trackId: attrs?.["lk.transcribed_track_id"] || null,
+            });
+          } catch {
+            // Stream aborted on reconnect / sender cancel — ignore.
+          }
+        })();
+      },
+    );
+  }
+
   try {
     await room.connect(payload.url, payload.token);
     // Listeners start muted; speakers may enable mic after host grant.
@@ -287,6 +361,7 @@ export async function connectLiveKitRoom(options: {
       room: null,
       disconnect: async () => undefined,
       setMicEnabled: async () => undefined,
+      captionsEnabled,
     };
   }
 
@@ -300,6 +375,7 @@ export async function connectLiveKitRoom(options: {
     setMicEnabled: async (enabled: boolean) => {
       await room.localParticipant.setMicrophoneEnabled(enabled);
     },
+    captionsEnabled,
   };
 }
 

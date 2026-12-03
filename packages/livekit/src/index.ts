@@ -6,19 +6,27 @@ export {
   type RoomConnection,
 } from "./client";
 export {
+  DEFAULT_CAPTIONS_AGENT_NAME,
+  diagnoseCaptionsConfig,
   diagnoseLiveKitConfig,
   hasWrappingQuotes,
   isLiveKitServerConfigured,
   liveKitHttpHost,
   liveKitUrlHost,
   liveKitWsUrl,
+  readCaptionsEnvFromProcess,
   readLiveKitEnvFromProcess,
   readLiveKitEnvWithMeta,
   sanitizeEnvValue,
+  type CaptionsDispatchResult,
+  type CaptionsEnv,
+  type CaptionsMode,
+  type CaptionsStatus,
   type LiveKitConfigDiagnosis,
   type LiveKitEnv,
   type LiveKitMode,
 } from "./env";
+export { dispatchCaptionsAgent } from "./captions";
 export {
   LiveKitConfigError,
   mintJoinToken,

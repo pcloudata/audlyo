@@ -1,8 +1,10 @@
 import { NextResponse } from "next/server";
 import type { UserRole } from "@audlyo/shared";
 import {
+  dispatchCaptionsAgent,
   LiveKitConfigError,
   mintJoinToken,
+  readCaptionsEnvFromProcess,
   readLiveKitEnvFromProcess,
 } from "@audlyo/livekit";
 
@@ -42,15 +44,43 @@ export async function POST(request: Request) {
   }
 
   const env = readLiveKitEnvFromProcess();
+  const captions = readCaptionsEnvFromProcess();
 
   try {
-    const result = await mintJoinToken(env, {
-      roomId,
-      displayName,
-      role,
-      identity: body.identity,
+    const result = await mintJoinToken(
+      env,
+      {
+        roomId,
+        displayName,
+        role,
+        identity: body.identity,
+      },
+      captions,
+    );
+
+    // Best-effort explicit dispatch for rooms that already exist
+    // (token roomConfig only applies on first room create).
+    let captionsDispatch: Awaited<ReturnType<typeof dispatchCaptionsAgent>> | null =
+      null;
+    if (!result.mock) {
+      captionsDispatch = await dispatchCaptionsAgent(env, result.roomName, captions);
+    }
+
+    return NextResponse.json({
+      ...result,
+      captions: {
+        enabled: captions.enabled && !result.mock,
+        agentName: captions.enabled ? captions.agentName : null,
+        dispatch: captionsDispatch
+          ? {
+              ok: captionsDispatch.ok,
+              skipped: captionsDispatch.skipped,
+              alreadyPresent: captionsDispatch.alreadyPresent ?? false,
+              message: captionsDispatch.message,
+            }
+          : null,
+      },
     });
-    return NextResponse.json(result);
   } catch (err) {
     if (err instanceof LiveKitConfigError) {
       return NextResponse.json(

@@ -21,18 +21,29 @@ export function TranscriptPanel({ room }: { room: LiveRoom }) {
     audioMuted,
     getUserRole,
     submitUserSpokenLine,
+    captionsMode,
+    liveCaptionsActive,
+    livekitMode,
+    livekitState,
   } = useStudio();
 
   const streaming = liveCaptionByRoom[room.id];
   const role = getUserRole(room.id);
   const scrollRef = useRef<HTMLDivElement>(null);
   const [speakLine, setSpeakLine] = useState("");
-  const hasDemoScript = room.scriptQueue.length > 0;
-  const captionsMode = hasDemoScript
-    ? "demo"
-    : room.transcript.length > 0 || streaming
-      ? "live"
-      : "idle";
+  const hasDemoScript = room.scriptQueue.length > 0 && captionsMode !== "enabled";
+  const livekitConnected =
+    livekitMode === "livekit" && livekitState === "connected";
+  const captionsModeUi = (() => {
+    if (captionsMode === "misconfig") return "misconfig";
+    if (captionsMode === "enabled" && (liveCaptionsActive || livekitConnected)) {
+      return "live";
+    }
+    if (captionsMode === "enabled") return "waiting";
+    if (hasDemoScript) return "demo";
+    if (room.transcript.length > 0 || streaming) return "commentary";
+    return "idle";
+  })();
 
   const query = transcriptSearch.trim().toLowerCase();
   const entries = room.transcript.filter((entry) => {
@@ -49,6 +60,38 @@ export function TranscriptPanel({ room }: { room: LiveRoom }) {
     }
   }, [room.transcript, streaming?.visibleText, transcriptAutoScroll]);
 
+  const badgeClass =
+    captionsModeUi === "demo" || captionsModeUi === "misconfig"
+      ? "bg-amber-500/15 text-amber-300"
+      : captionsModeUi === "live"
+        ? "bg-emerald-500/15 text-emerald-400"
+        : captionsModeUi === "waiting" || captionsModeUi === "commentary"
+          ? "bg-sky-500/15 text-sky-300"
+          : "bg-slate-800 text-slate-500";
+
+  const badgeLabel =
+    captionsModeUi === "demo"
+      ? "Demo captions (not real STT)"
+      : captionsModeUi === "misconfig"
+        ? "Captions misconfig"
+        : captionsModeUi === "live"
+          ? "Live captions"
+          : captionsModeUi === "waiting"
+            ? "Live captions (waiting for agent)"
+            : captionsModeUi === "commentary"
+              ? "Room commentary"
+              : "Captions idle";
+
+  const emptyMessage = query
+    ? `No commentary lines matching "${transcriptSearch}".`
+    : captionsModeUi === "demo"
+      ? "Waiting for demo caption stream…"
+      : captionsModeUi === "misconfig"
+        ? "Captions enabled but LiveKit is incomplete — fix LIVEKIT_* then redeploy."
+        : captionsModeUi === "live" || captionsModeUi === "waiting"
+          ? "No live captions yet. Speaker audio is transcribed via LiveKit Inference (Deepgram Nova-3) — ephemeral only, not archived."
+          : "No live captions yet. Ephemeral commentary appears when speakers contribute — set LIVEKIT_CAPTIONS_ENABLED for real STT.";
+
   return (
     <div className="flex flex-col overflow-hidden rounded-2xl border border-[#232936] bg-[#0B0D11] text-slate-100">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-4 py-3">
@@ -58,19 +101,9 @@ export function TranscriptPanel({ room }: { room: LiveRoom }) {
             <span>Live Speaker Commentary</span>
           </span>
           <span
-            className={`rounded px-1.5 py-0.5 font-mono text-[10px] ${
-              captionsMode === "demo"
-                ? "bg-amber-500/15 text-amber-300"
-                : captionsMode === "live"
-                  ? "bg-emerald-500/15 text-emerald-400"
-                  : "bg-slate-800 text-slate-500"
-            }`}
+            className={`rounded px-1.5 py-0.5 font-mono text-[10px] ${badgeClass}`}
           >
-            {captionsMode === "demo"
-              ? "Demo captions (not real STT)"
-              : captionsMode === "live"
-                ? "Room commentary"
-                : "Captions idle"}
+            {badgeLabel}
           </span>
         </div>
         <div className="flex items-center gap-1.5">
@@ -129,11 +162,7 @@ export function TranscriptPanel({ room }: { room: LiveRoom }) {
       >
         {entries.length === 0 ? (
           <div className="py-6 text-center text-xs text-slate-400">
-            {query
-              ? `No commentary lines matching "${transcriptSearch}".`
-              : hasDemoScript
-                ? "Waiting for demo caption stream…"
-                : "No live captions yet. Ephemeral commentary appears when speakers contribute — v1 has no real STT."}
+            {emptyMessage}
           </div>
         ) : (
           entries.map((item) => (
@@ -199,7 +228,7 @@ export function TranscriptPanel({ room }: { room: LiveRoom }) {
         ) : null}
       </div>
 
-      {role === "speaker" ? (
+      {role === "speaker" && captionsMode !== "enabled" ? (
         <form
           onSubmit={(e) => {
             e.preventDefault();

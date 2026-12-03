@@ -11,7 +11,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "build": "tsc --noEmit",
-    "test": "node --experimental-strip-types --test src/env.test.ts"
+    "test": "node --experimental-strip-types --test src/env.test.ts src/captions.test.ts"
   },
   "dependencies": {
     "@audlyo/shared": "workspace:*",

@@ -1,7 +1,9 @@
 import { NextResponse } from "next/server";
 import {
+  diagnoseCaptionsConfig,
   diagnoseLiveKitConfig,
   probeLiveKitCredentials,
+  readCaptionsEnvFromProcess,
   readLiveKitEnvWithMeta,
 } from "@audlyo/livekit";
 
@@ -12,10 +14,12 @@ export const runtime = "nodejs";
  * When server credentials are present, mints a short-lived join JWT and
  * hits LiveKit Cloud `/rtc/validate` (same check as client join), then
  * RoomService listRooms. Surfaces secret mismatch as mode=misconfig.
+ * Captions block reports Inference STT agent enablement honestly.
  */
 export async function GET() {
   const { livekit: env, apiSecretHadWrappingQuotes } = readLiveKitEnvWithMeta();
   const diagnosis = diagnoseLiveKitConfig(env, { apiSecretHadWrappingQuotes });
+  const captions = diagnoseCaptionsConfig(env, readCaptionsEnvFromProcess());
 
   let credentialsOk: boolean | null = null;
   let credentialsReason: string | null = null;
@@ -52,5 +56,18 @@ export async function GET() {
     credentialsReason,
     credentialsHttpStatus,
     roomServiceOk,
+    captions: {
+      mode: captions.mode,
+      enabled: captions.enabled,
+      agentName: captions.agentName,
+      sttModel: captions.sttModel,
+      sttLanguage: captions.sttLanguage,
+      livekitConfigured: captions.livekitConfigured,
+      reason: captions.reason,
+      provider: "livekit-inference",
+      model: "deepgram/nova-3",
+      ephemeral: true,
+      archive: false,
+    },
   });
 }

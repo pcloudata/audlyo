@@ -13,6 +13,8 @@ export function MiniPlayer() {
     audioMuted,
     toggleAudioMute,
     initiateJoinRoom,
+    captionsMode,
+    liveCaptionsActive,
   } = useStudio();
 
   if (subView !== "discovery" || !userName) return null;
@@ -23,12 +25,14 @@ export function MiniPlayer() {
   const last = room.transcript[room.transcript.length - 1];
   const speakerName =
     streaming?.speakerName || last?.speakerName || room.host.name;
+  const idleHint =
+    captionsMode === "enabled" || liveCaptionsActive
+      ? "Listening — live captions appear when speakers talk"
+      : room.scriptQueue.length
+        ? "Demo caption stream…"
+        : "Listening — captions appear when commentary is posted";
   const text =
-    streaming?.visibleText ||
-    last?.text ||
-    (room.scriptQueue.length
-      ? "Demo caption stream…"
-      : "Listening — captions appear when commentary is posted");
+    streaming?.visibleText || last?.text || idleHint;
 
   return (
     <div className="fixed inset-x-0 bottom-0 z-30 border-t border-orange-500/40 bg-[#141820]/95 px-4 py-2.5 shadow-2xl backdrop-blur-md">
