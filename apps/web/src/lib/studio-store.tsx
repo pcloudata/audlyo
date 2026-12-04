@@ -28,6 +28,7 @@ import {
   connectLiveKitRoom,
   grantPublishViaApi,
   type LiveKitAudienceMember,
+  type LiveKitCaptionEvent,
   type LiveKitConnectionState,
 } from "./livekit-room";
 import { upcomingSessionToLiveRoom } from "./session-map";
@@ -84,6 +85,16 @@ interface StudioState {
   /** LiveKit roster for the active room (empty when mock / disconnected). */
   livekitParticipants: LiveKitAudienceMember[];
   livekitParticipantCount: number;
+  /**
+   * Live captions (LiveKit Inference + Deepgram Nova-3) enablement.
+   * unset = demo/idle fallback; enabled = expect lk.transcription streams;
+   * misconfig = flag on but LiveKit incomplete.
+   */
+  captionsMode: "unset" | "enabled" | "misconfig";
+  captionsAgentName: string | null;
+  captionsReason: string | null;
+  /** True when the connected room session requested live captions dispatch. */
+  liveCaptionsActive: boolean;
   supabaseMode: "mock" | "supabase";
   /** True after a successful Supabase discovery read (incl. 0 rows). */
   discoveryFromSupabase: boolean;
@@ -243,9 +254,18 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     LiveKitAudienceMember[]
   >([]);
   const [livekitParticipantCount, setLivekitParticipantCount] = useState(0);
+  const [captionsMode, setCaptionsMode] = useState<
+    "unset" | "enabled" | "misconfig"
+  >("unset");
+  const [captionsAgentName, setCaptionsAgentName] = useState<string | null>(
+    null,
+  );
+  const [captionsReason, setCaptionsReason] = useState<string | null>(null);
+  const [liveCaptionsActive, setLiveCaptionsActive] = useState(false);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const roomsRef = useRef(rooms);
   const captionsRef = useRef(liveCaptionByRoom);
+  const captionsModeRef = useRef(captionsMode);
   const livekitDisconnectRef = useRef<(() => Promise<void>) | null>(null);
   const livekitSetMicRef = useRef<
     ((enabled: boolean) => Promise<void>) | null
@@ -254,6 +274,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   const roomDeepLinkHandledRef = useRef(false);
   roomsRef.current = rooms;
   captionsRef.current = liveCaptionByRoom;
+  captionsModeRef.current = captionsMode;
 
   const pickActiveRoomId = useCallback((candidates: LiveRoom[], prev: string) => {
     const wanted = readRoomQueryParam();
@@ -342,20 +363,43 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  // Probe LiveKit + Supabase modes (never exposes secrets)
+  // Probe LiveKit + captions + Supabase modes (never exposes secrets)
   useEffect(() => {
     void fetch("/api/livekit/status")
       .then((r) => r.json())
-      .then((data: { mode?: "mock" | "livekit" | "misconfig" }) => {
-        if (
-          data.mode === "livekit" ||
-          data.mode === "mock" ||
-          data.mode === "misconfig"
-        ) {
-          setLivekitMode(data.mode);
-        }
-      })
-      .catch(() => setLivekitMode("mock"));
+      .then(
+        (data: {
+          mode?: "mock" | "livekit" | "misconfig";
+          captions?: {
+            mode?: "unset" | "enabled" | "misconfig";
+            agentName?: string | null;
+            reason?: string | null;
+          };
+        }) => {
+          if (
+            data.mode === "livekit" ||
+            data.mode === "mock" ||
+            data.mode === "misconfig"
+          ) {
+            setLivekitMode(data.mode);
+          }
+          if (
+            data.captions?.mode === "unset" ||
+            data.captions?.mode === "enabled" ||
+            data.captions?.mode === "misconfig"
+          ) {
+            setCaptionsMode(data.captions.mode);
+            setCaptionsAgentName(data.captions.agentName ?? null);
+            setCaptionsReason(data.captions.reason ?? null);
+          }
+        },
+      )
+      .catch(() => {
+        setLivekitMode("mock");
+        setCaptionsMode("unset");
+        setCaptionsAgentName(null);
+        setCaptionsReason(null);
+      });
 
     void fetchSupabaseStatus()
       .then((s) => setSupabaseMode(s.mode))
@@ -423,9 +467,15 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     [rooms],
   );
 
-  // Ephemeral live captions: boot once + word-by-word ticker via refs
-  // (avoids nested setState / Strict Mode double-commits duplicating lines)
+  // Demo caption ticker — only when Inference captions are unset.
+  // When LIVEKIT_CAPTIONS_ENABLED, Studio waits on real lk.transcription streams.
   useEffect(() => {
+    if (captionsMode === "enabled") {
+      setLiveCaptionByRoom({});
+      captionsRef.current = {};
+      return;
+    }
+
     const nextRooms = cloneRooms(roomsRef.current);
     let captions: Record<string, LiveCaption> = {};
     nextRooms.forEach((room) => {
@@ -437,6 +487,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     setLiveCaptionByRoom(captions);
 
     const id = setInterval(() => {
+      if (captionsModeRef.current === "enabled") return;
       const next = cloneRooms(roomsRef.current);
       let nextCaptions = { ...captionsRef.current };
       let changed = false;
@@ -491,7 +542,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     }, 950);
 
     return () => clearInterval(id);
-  }, []);
+  }, [captionsMode]);
 
   const applyLiveKitRoster = useCallback(
     (roomId: string, session: {
@@ -527,6 +578,74 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     [],
   );
 
+  const applyLiveCaptionEvent = useCallback(
+    (roomId: string, event: LiveKitCaptionEvent) => {
+      const speakerName = event.name || event.identity;
+      const initials = getInitials(speakerName);
+      const color = "from-sky-500 to-indigo-600";
+      const roleLabel = "Speaker";
+
+      if (!event.isFinal) {
+        const words = event.text.split(/\s+/).filter(Boolean);
+        const streaming: LiveCaption = {
+          speakerId: event.identity,
+          speakerName,
+          role: roleLabel,
+          initials,
+          color,
+          words,
+          wordIndex: words.length,
+          visibleText: event.text,
+        };
+        setLiveCaptionByRoom((prev) => {
+          const next = { ...prev, [roomId]: streaming };
+          captionsRef.current = next;
+          return next;
+        });
+        return;
+      }
+
+      const nowUtc = new Date().toISOString().slice(11, 19);
+      setLiveCaptionByRoom((prev) => {
+        const next = { ...prev };
+        delete next[roomId];
+        captionsRef.current = next;
+        return next;
+      });
+      setRooms((prev) => {
+        const next = prev.map((room) => {
+          if (room.id !== roomId) return room;
+          const last = room.transcript[room.transcript.length - 1];
+          if (
+            last &&
+            last.speakerId === event.identity &&
+            last.text === event.text
+          ) {
+            return room;
+          }
+          const transcript = [
+            ...room.transcript,
+            {
+              id: `tr-live-${event.segmentId}-${Date.now().toString(36)}`,
+              speakerId: event.identity,
+              speakerName,
+              role: roleLabel,
+              initials,
+              color,
+              utcTime: nowUtc,
+              text: event.text,
+            },
+          ];
+          if (transcript.length > 40) transcript.splice(0, transcript.length - 40);
+          return { ...room, transcript };
+        });
+        roomsRef.current = next;
+        return next;
+      });
+    },
+    [],
+  );
+
   const enterRoomDirectly = useCallback(
     async (roomId: string, displayNameOverride?: string) => {
       setActiveRoomId(roomId);
@@ -534,6 +653,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       setLivekitState("connecting");
       setLivekitParticipants([]);
       setLivekitParticipantCount(0);
+      setLiveCaptionsActive(false);
 
       if (livekitDisconnectRef.current) {
         await livekitDisconnectRef.current();
@@ -557,6 +677,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
           if (session.mock) setLivekitMode("mock");
           else if (session.state === "connected") setLivekitMode("livekit");
         },
+        onCaption: (event) => applyLiveCaptionEvent(roomId, event),
       });
 
       livekitDisconnectRef.current = handle.disconnect;
@@ -564,6 +685,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       setLivekitState(handle.session.state);
       setLivekitIdentity(handle.session.identity);
       applyLiveKitRoster(roomId, handle.session);
+      setLiveCaptionsActive(handle.captionsEnabled);
 
       if (handle.session.state === "error" && handle.session.error) {
         showToast(`LiveKit: ${handle.session.error}`);
@@ -571,10 +693,20 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         handle.session.state === "connected" &&
         !handle.session.mock
       ) {
-        showToast("Connected to LiveKit room (audio SFU)");
+        showToast(
+          handle.captionsEnabled
+            ? "Connected to LiveKit — live captions on"
+            : "Connected to LiveKit room (audio SFU)",
+        );
       }
     },
-    [userName, userRoleByRoom, showToast, applyLiveKitRoster],
+    [
+      userName,
+      userRoleByRoom,
+      showToast,
+      applyLiveKitRoster,
+      applyLiveCaptionEvent,
+    ],
   );
 
   const initiateJoinRoom = useCallback(
@@ -639,6 +771,10 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     livekitCanPublish,
     livekitParticipants,
     livekitParticipantCount,
+    captionsMode,
+    captionsAgentName,
+    captionsReason,
+    liveCaptionsActive,
     supabaseMode,
     discoveryFromSupabase,
     remindEmail,

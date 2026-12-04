@@ -1,9 +1,16 @@
-import { AccessToken } from "livekit-server-sdk";
+import {
+  AccessToken,
+  RoomAgentDispatch,
+  RoomConfiguration,
+} from "livekit-server-sdk";
 import type { JoinTokenRequest, UserRole } from "@audlyo/shared";
 import {
+  diagnoseCaptionsConfig,
   diagnoseLiveKitConfig,
   isLiveKitServerConfigured,
   liveKitWsUrl,
+  readCaptionsEnvFromProcess,
+  type CaptionsEnv,
   type LiveKitEnv,
 } from "./env";
 
@@ -67,11 +74,13 @@ export function participantIdentity(
 export async function mintJoinToken(
   env: LiveKitEnv,
   request: JoinTokenRequest & { identity?: string },
+  captions: CaptionsEnv = readCaptionsEnvFromProcess(),
 ): Promise<TokenResult> {
   const identity =
     request.identity || participantIdentity(request.displayName, request.role);
   const canPublish = roleCanPublish(request.role);
   const diagnosis = diagnoseLiveKitConfig(env);
+  const captionsStatus = diagnoseCaptionsConfig(env, captions);
 
   // Partial config (e.g. public URL only, or missing secret) — do not mint.
   if (!isLiveKitServerConfigured(env)) {
@@ -124,6 +133,24 @@ export async function mintJoinToken(
     canPublishData: canPublish,
     canUpdateOwnMetadata: true,
   });
+
+  // Dispatch captions agent when the room is first created (token path).
+  // Token route also calls AgentDispatchClient for existing rooms.
+  if (captionsStatus.mode === "enabled" && captionsStatus.agentName) {
+    at.roomConfig = new RoomConfiguration({
+      agents: [
+        new RoomAgentDispatch({
+          agentName: captionsStatus.agentName,
+          metadata: JSON.stringify({
+            purpose: "live-captions",
+            sttModel: captions.sttModel,
+            sttLanguage: captions.sttLanguage,
+            ephemeral: true,
+          }),
+        }),
+      ],
+    });
+  }
 
   const token = await at.toJwt();
   return {

@@ -15,6 +15,12 @@ build
 .env.*.local
 !.env.example
 
+# Python captions agent
+apps/captions-agent/.venv
+apps/captions-agent/__pycache__
+apps/captions-agent/*.pyc
+apps/captions-agent/livekit.toml
+
 # logs / debug
 npm-debug.log*
 yarn-debug.log*

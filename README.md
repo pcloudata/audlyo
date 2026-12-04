@@ -24,8 +24,9 @@ Shared packages:
 
 ```
 apps/web              Next.js Dark Broadcast Studio UI
+apps/captions-agent   LiveKit Agents worker (Inference STT → room captions)
 packages/shared       Shared TypeScript types
-packages/livekit      LiveKit adapter (mock | Cloud token + RoomService)
+packages/livekit      LiveKit adapter (mock | Cloud token + RoomService + captions dispatch)
 packages/supabase     Supabase adapter + SQL migrations (mock | Cloud)
 ```
 
@@ -79,6 +80,8 @@ Set these under **Project Settings → Environment Variables** for **Production*
 | `LIVEKIT_API_KEY` | For real audio | Server only |
 | `LIVEKIT_API_SECRET` | For real audio | Server only |
 | `NEXT_PUBLIC_LIVEKIT_URL` | For real audio | Same WebSocket URL for the browser |
+| `LIVEKIT_CAPTIONS_ENABLED` | For live captions | `true` after deploying `apps/captions-agent`; unset keeps demo/idle |
+| `LIVEKIT_CAPTIONS_AGENT_NAME` | For live captions | Default `audlyo-captions` (must match agent dispatch name) |
 | `SUPABASE_URL` | For real calendar / Auth | Supabase project URL |
 | `SUPABASE_ANON_KEY` | For real calendar / Auth | Anon / publishable key |
 | `SUPABASE_SERVICE_ROLE_KEY` | For core-host create/approve | Server only |
@@ -127,6 +130,10 @@ Copy `.env.example` to `apps/web/.env.local`. **Do not invent or commit secrets.
 | `LIVEKIT_API_KEY` | Server only | API key for token mint + RoomService |
 | `LIVEKIT_API_SECRET` | Server only | API secret (never expose to the browser) |
 | `NEXT_PUBLIC_LIVEKIT_URL` | Browser / build | Same project WebSocket URL (must match `LIVEKIT_URL` host) |
+| `LIVEKIT_CAPTIONS_ENABLED` | Server | `true` to dispatch live captions agent; unset = demo/idle fallback |
+| `LIVEKIT_CAPTIONS_AGENT_NAME` | Server | Explicit agent name (default `audlyo-captions`) |
+| `LIVEKIT_CAPTIONS_STT_MODEL` | Server (docs) | Default `deepgram/nova-3` (agent owns runtime STT) |
+| `LIVEKIT_CAPTIONS_STT_LANGUAGE` | Server (docs) | Default `en` (monolingual) |
 
 Create a project at [cloud.livekit.io](https://cloud.livekit.io), copy **URL / API Key / API Secret** into `apps/web/.env.local`, restart `pnpm dev`.
 
@@ -196,19 +203,34 @@ With keys set in `apps/web/.env.local`:
 3. Confirm stage badge flips to **LiveKit • Connected** (and toast “Connected to LiveKit room”)
 4. Optional: open the same room in a second browser/profile — remote audio attaches when someone publishes
 5. Host sign-in (magic-link) → **Host Controls** → Approve Mic → RoomService grants `canPublish`; enable mic
-6. Captions remain **client-side ephemeral mock** (no recording / no archive)
+6. Captions: **demo/idle** until `LIVEKIT_CAPTIONS_ENABLED=true` + captions agent is running; then **Live captions** via Inference (no archive)
 
 API surface:
 
-- `POST /api/livekit/token` — mint join JWT (listeners subscribe-only; speakers can publish); `503` with `LIVEKIT_MISCONFIG` when env is incomplete or URL hosts disagree
+- `POST /api/livekit/token` — mint join JWT (listeners subscribe-only; speakers can publish); dispatches captions agent when enabled; `503` with `LIVEKIT_MISCONFIG` when env is incomplete or URL hosts disagree
 - `POST /api/livekit/grant-publish` — host grants/revokes publish via RoomService
-- `GET /api/livekit/status` — `{ mode, configured, missing, serverUrlHost, publicUrlHost, urlHostsMatch, apiKeyPrefix, apiKeyLen, apiSecretLen, apiSecretHadWrappingQuotes, credentialsOk, credentialsCode, credentialsReason, credentialsHttpStatus, roomServiceOk }` (no secrets; probes `/rtc/validate` + RoomService when configured)
+- `GET /api/livekit/status` — `{ mode, configured, missing, …, captions: { mode, enabled, agentName, sttModel, sttLanguage, reason, ephemeral, archive } }` (no secrets; probes `/rtc/validate` + RoomService when configured)
+
+### Live captions (LiveKit Inference + Deepgram Nova-3)
+
+Product lock: ephemeral live captions only — **no permanent transcript archive**. STT runs through **LiveKit Inference** (`deepgram/nova-3`, monolingual `en`). **No separate Deepgram API key.**
+
+1. Deploy the worker in `apps/captions-agent` to LiveKit Cloud (`lk agent create`) or run it locally (`python agent.py dev`). Dispatch name: `audlyo-captions`.
+2. Confirm Inference is available on your LiveKit Cloud plan (Ship+).
+3. Set on Vercel / `.env.local`:
+   - `LIVEKIT_CAPTIONS_ENABLED=true`
+   - `LIVEKIT_CAPTIONS_AGENT_NAME=audlyo-captions` (optional if using the default)
+4. Redeploy the Next app. Join a room → token API dispatches the agent; Studio badge becomes **Live captions**.
+5. When `LIVEKIT_CAPTIONS_ENABLED` is unset: Studio keeps the honest **Demo captions** / idle fallback (no pretend STT).
+
+See `apps/captions-agent/README.md` for agent-local env and Cloud deploy steps.
 
 ## Product flows (Studio)
 
 1. **Discovery** — Live Now grid + 24/7 upcoming schedule (timezone CST ↔ UTC)
 2. **Join gate** — display name + explicit regional/community consent (unchecked by default)
-3. **Live room** — stage, LiveKit audience roster when connected, ephemeral demo commentary (no real STT / no permanent archive)
+3. **Live room** — stage, LiveKit audience roster when connected, ephemeral live captions when Inference agent is configured (otherwise honest demo/idle; no permanent archive)
+
 4. **Request to speak** — step-up email/pitch → host queue
 5. **Host approve** — magic-link host → Host Controls pill (approve / decline / force mute) + LiveKit publish grant
 6. **Propose session** — community proposals enter as `pending_review` (host review queue only); signed-in hosts create/approve for the public calendar
